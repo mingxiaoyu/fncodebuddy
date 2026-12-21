@@ -1,0 +1,127 @@
+#!/bin/bash
+# CodeBuddy Code 启停控制。用法：main {start|stop|status|restart}
+set -uo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+. "${DIR}/_lib.sh"
+cb_resolve_paths
+
+fail() {
+    echo "ERROR: $*" >&2
+    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$*" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null
+    cb_log "ERROR: $*"
+    return 1
+}
+
+start() {
+    mkdir -p "${DATA_DIR}" "${DATA_DIR}/home" 2>/dev/null
+    # 日志超过 10MB 时滚动一次
+    if [ -f "${LOG}" ] && [ "$(wc -c < "${LOG}" 2>/dev/null || echo 0)" -gt 10485760 ]; then
+        mv -f "${LOG}" "${LOG}.1" 2>/dev/null
+    fi
+    cb_log "=== start (user=$(id -un), app=${REAL_APP_DIR}) ==="
+
+    [ -x "${NODE_BIN}" ] || { fail "缺少可执行文件 ${NODE_BIN}"; return 1; }
+    [ -f "${CB_BIN}" ] || { fail "缺少 CodeBuddy 程序 ${CB_BIN}"; return 1; }
+    [ -f "${PROXY_JS}" ] || { fail "缺少网关代理 ${PROXY_JS}"; return 1; }
+
+    if cb_running; then
+        echo "already running (pid $(cat "${PID_FILE}"))"
+        return 0
+    fi
+    rm -f "${PID_FILE}" "${SOCK}" "${DATA_DIR}/crash.log"
+
+    cb_load_settings
+    cb_resolve_workspace
+    cb_resolve_add_dirs
+    cb_pick_port || { fail "找不到可用的内部端口（18790-18830 均被占用）"; return 1; }
+
+    cd "${WORKSPACE}" || { fail "无法进入工作目录 ${WORKSPACE}"; return 1; }
+
+    export PATH="${REAL_APP_DIR}/node/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+    # 用户若安装了飞牛的 Node.js 运行时应用，则让 Agent 的 shell/MCP（npx 等）也能用到 npm
+    for rt in /var/apps/nodejs_v22/target/bin /var/apps/nodejs_v20/target/bin; do
+        [ -d "${rt}" ] && PATH="${PATH}:${rt}"
+    done
+    export PATH
+    export HOME="${DATA_DIR}/home"
+    export TERM="xterm-256color"
+    export GW_SOCK="${SOCK}"
+    export GW_PW_FILE="${DATA_DIR}/gateway.pw"
+    export CB_BIN CB_LOG="${LOG}" CB_CRASH_LOG="${DATA_DIR}/crash.log"
+    export CB_BASE_PATH="/app/codebuddy"
+
+    cb_log "workspace=${WORKSPACE} port=${CB_PORT} perm=${CB_PERM} retention=${CB_RETENTION_DAYS} add_dirs=${CB_ADD_DIRS:-none}"
+
+    local runner=()
+    if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ]; then
+        runner=(runuser -u "${TRIM_USERNAME}" --)
+    fi
+    local detach=()
+    command -v setsid >/dev/null 2>&1 && detach=(setsid)
+
+    nohup ${detach[@]+"${detach[@]}"} ${runner[@]+"${runner[@]}"} "${NODE_BIN}" "${PROXY_JS}" >> "${LOG}" 2>&1 < /dev/null &
+    echo "$!" > "${PID_FILE}"
+    local pid
+    pid="$(cat "${PID_FILE}")"
+
+    # 首次冷启动较慢，最多等 90 秒
+    local i
+    for i in $(seq 1 90); do
+        if ! kill -0 "${pid}" 2>/dev/null; then
+            rm -f "${PID_FILE}"
+            fail "CodeBuddy 启动后立即退出，详见 ${LOG}"
+            return 1
+        fi
+        if "${NODE_BIN}" "${CTL_JS}" "${SOCK}" health 2>/dev/null; then
+            echo "started (pid ${pid}, port ${CB_PORT})"
+            cb_log "started OK pid=${pid} port=${CB_PORT}"
+            return 0
+        fi
+        sleep 1
+    done
+    fail "健康检查超时，详见 ${LOG}"
+    stop >/dev/null 2>&1
+    return 1
+}
+
+stop() {
+    if [ -f "${PID_FILE}" ]; then
+        local pid
+        pid="$(cat "${PID_FILE}" 2>/dev/null)"
+        if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+            # proxy 收到 TERM 后会优雅停止 codebuddy（最长约 20s 落盘会话）
+            kill -TERM "${pid}" 2>/dev/null
+            local i
+            for i in $(seq 1 30); do
+                kill -0 "${pid}" 2>/dev/null || break
+                sleep 1
+            done
+            kill -0 "${pid}" 2>/dev/null && kill -KILL "${pid}" 2>/dev/null
+        fi
+        rm -f "${PID_FILE}"
+    fi
+    # 兜底：清理可能残留的 codebuddy 服务进程
+    pkill -u "$(id -u)" -f "${CB_BIN} --serve" 2>/dev/null || true
+    rm -f "${SOCK}"
+    cb_log "stopped"
+    echo "stopped"
+}
+
+status() {
+    if cb_running; then
+        echo "running (pid $(cat "${PID_FILE}"))"
+        return 0
+    fi
+    echo "stopped"
+    return 3
+}
+
+case "${1:-}" in
+    start)   start ;;
+    stop)    stop ;;
+    status)  status ;;
+    restart) stop; sleep 1; start ;;
+    *) echo "用法: $0 {start|stop|status|restart}" >&2; exit 1 ;;
+esac

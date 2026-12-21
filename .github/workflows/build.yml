@@ -1,0 +1,115 @@
+name: Build CodeBuddy fpk
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      upstream_version:
+        description: "CodeBuddy npm 版本（留空则读 VERSION 文件）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  FNPACK_VERSION: "1.3.4"
+  FNPACK_SHA256: "f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 确定版本号
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.upstream_version }}
+        run: |
+          set -euo pipefail
+          V="${INPUT_VERSION:-}"
+          if [ -z "$V" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then V="${GITHUB_REF_NAME#v}"; fi
+          if [ -z "$V" ]; then V="$(tr -d '[:space:]' < VERSION)"; fi
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::非法版本号 $V"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "版本：$V"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 下载 fnpack（官方源 + SHA256 校验）
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /usr/local/bin/fnpack "https://static2.fnnas.com/fnpack/fnpack-${FNPACK_VERSION}-linux-amd64"
+          echo "${FNPACK_SHA256}  /usr/local/bin/fnpack" | sha256sum -c -
+          chmod +x /usr/local/bin/fnpack
+          fnpack --help > /tmp/fnpack-help.txt 2>&1 || true
+          sed -n '1,2p' /tmp/fnpack-help.txt
+
+      - name: 脚本语法检查
+        run: |
+          set -euo pipefail
+          for f in cmd/* scripts/*.sh; do bash -n "$f"; done
+          node --check app/gateway/proxy.js
+          node --check app/gateway/ctl.js
+          node --check scripts/test-proxy.js
+          node --check scripts/fix-fpk-modes.js
+          for f in config/privilege config/resource wizard/install wizard/config app/ui/config; do
+            node -e "JSON.parse(require('fs').readFileSync('$f','utf8'))"
+          done
+
+      - name: 准备签名材料（可选）
+        id: sign
+        env:
+          KEY_B64: ${{ secrets.FNPACK_KEY_B64 }}
+          CERT_B64: ${{ secrets.FNPACK_CERT_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEY_B64:-}" ] && [ -n "${CERT_B64:-}" ]; then
+            umask 077
+            echo "$KEY_B64" | base64 -d > "$RUNNER_TEMP/developer.key"
+            echo "$CERT_B64" | base64 -d > "$RUNNER_TEMP/developer.crt"
+            echo "key=$RUNNER_TEMP/developer.key" >> "$GITHUB_OUTPUT"
+            echo "cert=$RUNNER_TEMP/developer.crt" >> "$GITHUB_OUTPUT"
+            echo "将签名打包"
+          else
+            echo "::warning::未配置 FNPACK_KEY_B64/FNPACK_CERT_B64，产物为无签名调试包，不可上架"
+          fi
+
+      - name: 构建 fpk
+        env:
+          UPSTREAM_VERSION: ${{ steps.ver.outputs.version }}
+          FNPACK_KEY: ${{ steps.sign.outputs.key }}
+          FNPACK_CERT: ${{ steps.sign.outputs.cert }}
+        run: bash scripts/build.sh
+
+      - name: 代理集成测试（真实 codebuddy）
+        run: node scripts/test-proxy.js "$GITHUB_WORKSPACE/build/stage/app/codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"
+
+      - name: 生命周期冒烟测试（真实 cmd/main）
+        run: bash scripts/smoke-lifecycle.sh build/stage/app
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codebuddy-fpk-${{ steps.ver.outputs.version }}
+          path: |
+            dist/*.fpk
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.fpk
+            dist/SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

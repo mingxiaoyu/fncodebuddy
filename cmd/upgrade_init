@@ -1,0 +1,12 @@
+#!/bin/bash
+# 升级前：记录仍在运行的任务数（升级会重启服务，运行中的任务会被中断，会话历史会保留）。
+DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+. "${DIR}/_lib.sh"
+cb_resolve_paths
+
+if cb_running && [ -x "${NODE_BIN}" ] && [ -f "${CTL_JS}" ]; then
+    n="$("${NODE_BIN}" "${CTL_JS}" "${SOCK}" jobs 2>/dev/null || echo "?")"
+    cb_log "upgrade_init: 升级前运行中的后台任务数=${n}（升级将重启服务，历史会话会保留）"
+fi
+exit 0

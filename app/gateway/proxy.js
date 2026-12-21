@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+'use strict';
+// fnOS 统一网关（Unix Socket）<-> codebuddy --serve（回环 TCP）的薄代理，兼任子进程 supervisor。
+// 零依赖。所有配置来自环境变量，见下方 cfg。
+
+const http = require('node:http');
+const net = require('node:net');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+
+const cfg = {
+  sock: need('GW_SOCK'),
+  port: Number(need('CB_PORT')),
+  bin: need('CB_BIN'),
+  pwFile: need('GW_PW_FILE'),
+  prefix: process.env.CB_BASE_PATH || '/app/codebuddy',
+  perm: process.env.CB_PERM || 'auto',
+  retentionDays: Number(process.env.CB_RETENTION_DAYS || 90),
+  addDirs: (process.env.CB_ADD_DIRS || '').split(':').filter(Boolean),
+  logFile: process.env.CB_LOG || '',
+  crashFile: process.env.CB_CRASH_LOG || '',
+  stopGraceMs: Number(process.env.CB_STOP_GRACE_MS || 20000),
+  // 测试用：不拉起子进程，只代理到已存在的上游
+  noSpawn: process.env.CB_NO_SPAWN === '1',
+};
+
+function need(k) {
+  const v = process.env[k];
+  if (!v) {
+    console.error(`missing env ${k}`);
+    process.exit(2);
+  }
+  return v;
+}
+
+function log(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  if (cfg.logFile) {
+    try { fs.appendFileSync(cfg.logFile, line); } catch { /* ignore */ }
+  } else {
+    process.stderr.write(line);
+  }
+}
+
+// ---------- 密码（只有本进程与子进程知道） ----------
+function loadPassword() {
+  try {
+    const p = fs.readFileSync(cfg.pwFile, 'utf8').trim();
+    if (/^[A-Za-z0-9._~+/=-]{32,256}$/.test(p)) return p;
+  } catch { /* 不存在则生成 */ }
+  const p = crypto.randomBytes(24).toString('hex');
+  fs.mkdirSync(path.dirname(cfg.pwFile), { recursive: true });
+  fs.writeFileSync(cfg.pwFile, p, { mode: 0o600 });
+  return p;
+}
+const password = loadPassword();
+
+// ---------- 子进程 supervisor ----------
+let child = null;
+let stopping = false;
+let upstreamReady = false;
+let failStreak = 0;
+let backoffMs = 1000;
+
+function childArgs() {
+  const settings = { autoUpdates: false };
+  if (cfg.retentionDays > 0) settings.cleanupPeriodDays = cfg.retentionDays;
+  const args = [
+    cfg.bin,
+    '--serve', '--host', '127.0.0.1', '--port', String(cfg.port),
+    '--base-path', cfg.prefix,
+    '--auth', 'password',
+    '--agent', 'cli',
+    '--permission-mode', cfg.perm,
+    '--settings', JSON.stringify(settings),
+  ];
+  if (cfg.addDirs.length) args.push('--add-dir', ...cfg.addDirs);
+  return args;
+}
+
+function childEnv() {
+  const env = {
+    ...process.env,
+    CODEBUDDY_FORCE_HEADLESS_BUNDLE: '1',
+    CODEBUDDY_SESSION_KIND: 'daemon',
+    CODEBUDDY_GATEWAY_AUTH: 'password',
+    CODEBUDDY_GATEWAY_PASSWORD: password,
+    DISABLE_AUTOUPDATER: '1',
+  };
+  if (cfg.retentionDays <= 0) env.CODEBUDDY_SESSION_HISTORY_CLEANUP = '0';
+  for (const k of ['GW_SOCK', 'GW_PW_FILE']) delete env[k];
+  return env;
+}
+
+function startChild() {
+  if (cfg.noSpawn || stopping) return;
+  const out = cfg.logFile ? fs.openSync(cfg.logFile, 'a') : 'inherit';
+  const startedAt = Date.now();
+  upstreamReady = false;
+  child = spawn(process.execPath, childArgs(), {
+    env: childEnv(),
+    stdio: ['ignore', out, out],
+  });
+  log(`codebuddy started pid=${child.pid}`);
+  child.on('error', (e) => log(`spawn error: ${e.message}`));
+  child.on('exit', (code, sig) => {
+    child = null;
+    upstreamReady = false;
+    if (stopping) return;
+    const lived = Date.now() - startedAt;
+    log(`codebuddy exited code=${code} signal=${sig} lived=${lived}ms`);
+    if (lived > 60000) { failStreak = 0; backoffMs = 1000; } else failStreak += 1;
+    if (failStreak >= 5) {
+      const msg = `codebuddy crashed ${failStreak} times in a row, giving up`;
+      log(msg);
+      if (cfg.crashFile) try { fs.writeFileSync(cfg.crashFile, `${new Date().toISOString()} ${msg}\n`); } catch { /* ignore */ }
+      shutdown(1);
+      return;
+    }
+    const wait = backoffMs;
+    backoffMs = Math.min(backoffMs * 2, 30000);
+    log(`restart in ${wait}ms`);
+    setTimeout(startChild, wait);
+  });
+}
+
+function probeUpstream() {
+  const req = http.get({ host: '127.0.0.1', port: cfg.port, path: `${cfg.prefix}/`, timeout: 3000 }, (res) => {
+    upstreamReady = res.statusCode < 500;
+    res.resume();
+  });
+  req.on('error', () => { upstreamReady = false; });
+  req.on('timeout', () => req.destroy());
+}
+setInterval(probeUpstream, 2000).unref();
+
+// ---------- 代理 ----------
+const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
+const agent = new http.Agent({ keepAlive: true, maxSockets: 256 });
+
+function isAdmin(req) {
+  return req.headers['x-trim-isadmin'] === 'true';
+}
+
+// 浏览器带 Origin 时必须与请求的 Host 同源，防跨站请求借用 NAS 登录态（CSRF / 跨站 WebSocket）。
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+function upstreamHeaders(req, upgrade) {
+  const h = {};
+  for (const [k, v] of Object.entries(req.headers)) {
+    const lk = k.toLowerCase();
+    if (lk.startsWith('x-trim-') || lk === 'authorization' || lk === 'cookie') continue;
+    if (!upgrade && HOP.has(lk)) continue;
+    h[k] = v;
+  }
+  h.host = `127.0.0.1:${cfg.port}`;
+  if (h.origin) h.origin = `http://127.0.0.1:${cfg.port}`;
+  h.authorization = `Bearer ${password}`;
+  return h;
+}
+
+function stripFrameBlockers(headers) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const lk = k.toLowerCase();
+    if (lk === 'x-frame-options') continue;
+    if (lk === 'content-security-policy' && typeof v === 'string') {
+      const cleaned = v.split(';').map((s) => s.trim()).filter((s) => s && !/^frame-ancestors\b/i.test(s)).join('; ');
+      if (cleaned) out[k] = cleaned;
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+function deny(res, code, msg) {
+  if (!res.headersSent) res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end(msg);
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/__fnos/health' || req.url === `${cfg.prefix}/__fnos/health`) {
+    res.writeHead(upstreamReady ? 200 : 503, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: upstreamReady }));
+    return;
+  }
+  if (!isAdmin(req)) return deny(res, 403, 'CodeBuddy 仅管理员可用');
+  if (!sameOrigin(req)) return deny(res, 403, 'cross-origin request rejected');
+  if (!upstreamReady && !child && !cfg.noSpawn) return deny(res, 503, 'CodeBuddy 正在重启，请稍后刷新');
+
+  const up = http.request({
+    host: '127.0.0.1', port: cfg.port, method: req.method, path: req.url,
+    headers: upstreamHeaders(req, false), agent,
+  }, (ur) => {
+    res.writeHead(ur.statusCode, stripFrameBlockers(ur.headers));
+    ur.pipe(res);
+    ur.on('error', () => res.destroy());
+  });
+  up.on('error', (e) => deny(res, 502, `upstream error: ${e.code || e.message}`));
+  res.on('close', () => up.destroy());
+  req.pipe(up);
+});
+
+server.on('upgrade', (req, socket, head) => {
+  const reject = (code, msg) => {
+    socket.end(`HTTP/1.1 ${code} ${msg}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  };
+  if (!isAdmin(req)) return reject(403, 'Forbidden');
+  if (!sameOrigin(req)) return reject(403, 'Forbidden');
+  const up = net.connect(cfg.port, '127.0.0.1');
+  up.on('connect', () => {
+    const h = upstreamHeaders(req, true);
+    let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
+    for (const [k, v] of Object.entries(h)) raw += `${k}: ${Array.isArray(v) ? v.join(', ') : v}\r\n`;
+    up.write(`${raw}\r\n`);
+    if (head && head.length) up.write(head);
+    up.pipe(socket);
+    socket.pipe(up);
+  });
+  up.on('error', () => reject(502, 'Bad Gateway'));
+  socket.on('error', () => up.destroy());
+  socket.on('close', () => up.destroy());
+  up.on('close', () => socket.destroy());
+});
+
+// 长连接（SSE）不能被代理层超时切断
+server.requestTimeout = 0;
+server.headersTimeout = 0;
+server.keepAliveTimeout = 65000;
+server.timeout = 0;
+server.on('connection', (s) => s.setKeepAlive(true, 30000));
+
+function listen() {
+  if (!cfg.sock.startsWith('\\\\')) {
+    try { fs.unlinkSync(cfg.sock); } catch { /* ignore */ }
+  }
+  server.listen(cfg.sock, () => {
+    if (!cfg.sock.startsWith('\\\\')) { try { fs.chmodSync(cfg.sock, 0o660); } catch { /* ignore */ } }
+    log(`gateway proxy listening on ${cfg.sock} -> 127.0.0.1:${cfg.port}`);
+    startChild();
+  });
+}
+
+// ---------- 退出 ----------
+function shutdown(code) {
+  if (stopping && code === undefined) return;
+  stopping = true;
+  server.close();
+  const finish = () => {
+    if (!cfg.sock.startsWith('\\\\')) { try { fs.unlinkSync(cfg.sock); } catch { /* ignore */ } }
+    process.exit(code || 0);
+  };
+  if (!child) return finish();
+  const timer = setTimeout(() => {
+    try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    setTimeout(finish, 500);
+  }, cfg.stopGraceMs);
+  child.once('exit', () => { clearTimeout(timer); finish(); });
+  try { child.kill('SIGTERM'); } catch { finish(); }
+}
+process.on('SIGTERM', () => shutdown(0));
+process.on('SIGINT', () => shutdown(0));
+process.on('uncaughtException', (e) => { log(`uncaught: ${e.stack || e}`); });
+
+listen();

@@ -1,0 +1,29 @@
+[
+  {
+    "stepTitle": "运行设置",
+    "items": [
+      {
+        "type": "select",
+        "field": "wizard_permission_mode",
+        "label": "工具权限模式（无人值守）",
+        "initValue": "auto",
+        "options": [
+          { "label": "auto：自动分类放行（推荐，关闭网页后任务可继续）", "value": "auto" },
+          { "label": "acceptEdits：自动接受文件编辑，其它命令仍需批准", "value": "acceptEdits" },
+          { "label": "default：每次都询问（关闭网页后会暂停等待批准）", "value": "default" },
+          { "label": "bypassPermissions：跳过全部确认（高危）", "value": "bypassPermissions" }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_retention_days",
+        "label": "会话历史保留天数（0 = 永不自动清理）",
+        "initValue": "90",
+        "rules": [
+          { "required": true, "message": "请输入天数" },
+          { "pattern": "^[0-9]{1,4}$", "message": "请输入 0-9999 的整数" }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,6 @@
+build/
+dist/
+*.fpk
+app/node/
+app/codebuddy/
+.mimocode/

@@ -1,0 +1,13 @@
+appname=codebuddy
+version=2.191.3
+display_name=CodeBuddy Code
+desc=腾讯 CodeBuddy Code 飞牛版：内置官方 Web UI（对话、编辑器、终端），在 NAS 上常驻运行；关闭网页后任务继续执行，再次打开可查看进度与结果。
+source=thirdparty
+platform=x86
+maintainer=Tencent CodeBuddy
+maintainer_url=https://cnb.cool/codebuddy/codebuddy-code
+distributor=fncodebuddy
+desktop_uidir=ui
+desktop_applaunchname=codebuddy.Application
+ctl_stop=true
+checkport=false

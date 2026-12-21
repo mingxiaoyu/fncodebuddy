@@ -1,0 +1,12 @@
+#!/bin/bash
+# 向导配置变更后：保存新值并重启服务使其生效。
+DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+. "${DIR}/_lib.sh"
+cb_resolve_paths
+cb_load_settings
+cb_log "config_callback: permission=${CB_PERM} retention=${CB_RETENTION_DAYS}"
+if cb_running; then
+    "${DIR}/main" restart || cb_log "config_callback: restart failed, see log"
+fi
+exit 0

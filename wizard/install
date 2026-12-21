@@ -1,0 +1,53 @@
+[
+  {
+    "stepTitle": "使用须知",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "本应用是非官方的第三方飞牛封装，CodeBuddy Code 版权归腾讯所有。应用内的 Agent 可以在 NAS 上读写文件并执行命令（Web 终端等同于 NAS 上的 shell）。"
+      },
+      {
+        "type": "checkbox",
+        "field": "wizard_agree_risk",
+        "label": "风险确认",
+        "tip": "应用以独立低权限用户 codebuddy 运行，仅管理员可见入口，仅通过飞牛统一网关访问，不监听局域网端口。工作区位于共享目录 codebuddy/workspace；如需访问其他目录，请在应用设置中授权。请勿把该应用通过任何方式直接暴露到公网。",
+        "options": [
+          { "label": "我已知悉：Agent 可在 NAS 上执行命令，我会自行评估风险并妥善保管账号凭据", "value": "risk" }
+        ],
+        "required": true,
+        "requiredMessage": "必须确认风险后才能继续安装"
+      }
+    ]
+  },
+  {
+    "stepTitle": "运行设置",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "关闭网页后任务会继续在 NAS 上运行，再次打开可查看进度与结果。若选择 default 模式，需要批准的操作会暂停，直到你回来处理。"
+      },
+      {
+        "type": "select",
+        "field": "wizard_permission_mode",
+        "label": "工具权限模式（无人值守）",
+        "initValue": "auto",
+        "options": [
+          { "label": "auto：自动分类放行（推荐，关闭网页后任务可继续）", "value": "auto" },
+          { "label": "acceptEdits：自动接受文件编辑，其它命令仍需批准", "value": "acceptEdits" },
+          { "label": "default：每次都询问（关闭网页后会暂停等待批准）", "value": "default" },
+          { "label": "bypassPermissions：跳过全部确认（高危）", "value": "bypassPermissions" }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_retention_days",
+        "label": "会话历史保留天数（0 = 永不自动清理）",
+        "initValue": "90",
+        "rules": [
+          { "required": true, "message": "请输入天数" },
+          { "pattern": "^[0-9]{1,4}$", "message": "请输入 0-9999 的整数" }
+        ]
+      }
+    ]
+  }
+]

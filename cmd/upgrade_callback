@@ -1,0 +1,11 @@
+#!/bin/bash
+# 升级后：数据在 var 目录，不受影响；重新拉起服务（start 幂等）。
+DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+. "${DIR}/_lib.sh"
+cb_resolve_paths
+mkdir -p "${DATA_DIR}" "${DATA_DIR}/home" 2>/dev/null
+cb_load_settings
+cb_log "upgrade_callback"
+"${DIR}/main" start || cb_log "upgrade_callback: start failed, see log"
+exit 0

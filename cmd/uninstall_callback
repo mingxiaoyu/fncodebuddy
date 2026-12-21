@@ -1,0 +1,3 @@
+#!/bin/bash
+# 卸载清理后：不删除用户在共享目录 codebuddy/workspace 里的文件。
+exit 0

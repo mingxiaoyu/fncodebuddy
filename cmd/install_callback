@@ -1,0 +1,16 @@
+#!/bin/bash
+# 安装后：准备数据目录、保存向导设置，并主动拉起服务（应用中心安装后不一定自启，start 幂等）。
+set -uo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+. "${DIR}/_lib.sh"
+cb_resolve_paths
+
+mkdir -p "${DATA_DIR}" "${DATA_DIR}/home" 2>/dev/null
+chmod 700 "${DATA_DIR}/home" 2>/dev/null || true
+cb_load_settings
+cb_log "install_callback (APP_DIR=${APP_DIR}, DATA_DIR=${DATA_DIR})"
+
+"${DIR}/main" start || cb_log "install_callback: start failed, see log"
+exit 0
