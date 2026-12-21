@@ -100,7 +100,13 @@ function childEnv() {
   if (cfg.nodeBin) env.CODEBUDDY_NODE_BIN = cfg.nodeBin;
   // 不依赖 fnOS 全局 PATH：把内置 node 目录（及私有 shim）注入子进程，供 #!/usr/bin/env node、MCP/npx 使用
   const nodeDirs = [cfg.nodeShimDir, cfg.nodeBin ? path.dirname(cfg.nodeBin) : ''].filter(Boolean);
-  if (nodeDirs.length) env.PATH = `${nodeDirs.join(path.delimiter)}${path.delimiter}${env.PATH || ''}`;
+  if (nodeDirs.length) {
+    env.PATH = `${nodeDirs.join(path.delimiter)}${path.delimiter}${env.PATH || ''}`;
+    // CodeBuddy 执行 shell 命令时会先加载 shell snapshot（可能重置 PATH 为 rc 文件里的值），
+    // 再按 CODEBUDDY_SHELL_PREPEND_PATH 在前面补 PATH。同时设置此项，避免 snapshot/rc 覆盖掉内置 node。
+    const prevPrepend = (env.CODEBUDDY_SHELL_PREPEND_PATH || '').split(path.delimiter).filter(Boolean);
+    env.CODEBUDDY_SHELL_PREPEND_PATH = [...new Set([...nodeDirs, ...prevPrepend])].join(path.delimiter);
+  }
   for (const k of ['GW_SOCK', 'GW_PW_FILE']) delete env[k];
   return env;
 }
