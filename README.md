@@ -44,6 +44,7 @@
 - 工作区：共享目录 `codebuddy/workspace`（可在文件管理器里看到）。
 - 其它目录：在应用设置里**授权目录**，应用会把这些目录加入 Agent 的可访问范围。
 - 数据：应用数据目录下的 `home/.codebuddy`（账号、会话、设置），升级和重启不丢失。
+- 卸载：卸载向导可选择保留数据或删除全部数据（清空应用数据目录，并删除共享目录 `codebuddy/workspace` 内文件）。
 - 日志：应用数据目录下的 `codebuddy-fnos.log`。
 
 ## 安全
@@ -61,14 +62,28 @@ Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理
 
 ### 本地
 
+Windows PowerShell（无需 Git Bash / WSL，只构建 x64 `-x86.fpk`）：
+
+```powershell
+# 需要 node 22、npm、tar（Windows 10 1803+ 自带）
+# 首次运行自动下载 Windows 版 fnpack 到 build/fnpack.exe，并校验 SHA256
+powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1
+
+# 也可指定上游版本或复用已有 fnpack
+powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.3
+powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -FnpPackPath C:\path\to\fnpack.exe
+```
+
+Linux / macOS / Git Bash：
+
 ```bash
-# 需要 bash、node 22、npm、fnpack；Windows 使用 Git Bash
+# 需要 bash、node 22、npm、fnpack
 FNPACK=/path/to/fnpack bash scripts/build.sh          # 默认 x86
 FNPACK=/path/to/fnpack bash scripts/build.sh arm      # ARM64（arm64）
 FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 ```
 
-- 产物在 `dist/`：`codebuddy-<版本>-x86.fpk` 与 `codebuddy-<版本>-arm.fpk`。Windows 上 fnpack 不保留可执行位，`build.sh` 会对**无签名调试包**自动修复权限；签名包必须在 Linux 构建。
+- 产物在 `dist/`：`codebuddy-<版本>-x86.fpk` 与 `codebuddy-<版本>-arm.fpk`。Windows 上 fnpack 不保留可执行位，`build-x64.ps1` 与 `build.sh` 都会对**无签名调试包**自动修复权限并校验产物，因此 Windows 只能产出无签名调试包；签名包必须在 Linux 构建。
 - 升级上游版本：修改 `VERSION`（或 `UPSTREAM_VERSION=x.y.z`），重新构建。
 
 ## 已知限制

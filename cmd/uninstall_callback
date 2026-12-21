@@ -1,3 +1,72 @@
 #!/bin/bash
-# 卸载清理后：不删除用户在共享目录 codebuddy/workspace 里的文件。
+# 卸载清理后：按向导选择保留或删除应用数据；只清空平台管理的目录内容，不删除目录本身。
+set -uo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+. "${DIR}/_lib.sh"
+cb_resolve_paths
+
+# 清空目录内容（含隐藏文件），目录本身保留给平台管理。
+delete_contents() {
+    local d="$1"
+    [ -n "$d" ] || return 1
+    [ "$d" != "/" ] || return 1
+    [ -d "$d" ] || return 0
+    rm -rf -- "$d"/* "$d"/.[!.]* "$d"/..?* 2>/dev/null || true
+    [ -z "$(ls -A -- "$d" 2>/dev/null)" ]
+}
+
+delete_app_dir() {
+    local d="$1"
+    [ -n "$d" ] || return 1
+    [ -d "$d" ] || return 0
+    # 仅允许操作本应用的数据目录，避免异常环境变量导致误删。
+    if [ "$(basename -- "$d")" != "${APP_NAME}" ]; then
+        echo "跳过非本应用目录：$d" >&2
+        return 1
+    fi
+    delete_contents "$d"
+}
+
+delete_shared_workspaces() {
+    local p="" IFS=':'
+    for p in ${TRIM_DATA_SHARE_PATHS:-}; do
+        [ -n "$p" ] || continue
+        p="${p%/}"
+        case "$p" in
+            */"${APP_NAME}"/workspace)
+                [ -d "$p" ] || continue
+                if delete_contents "$p"; then
+                    echo "已删除共享工作区内容：$p"
+                else
+                    echo "未能删除共享工作区内容：$p" >&2
+                    return 1
+                fi
+                ;;
+        esac
+    done
+    return 0
+}
+
+if [ "${wizard_data_action:-keep}" = "delete" ]; then
+    rc=0
+    for d in "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}"; do
+        [ -n "$d" ] || continue
+        [ -d "$d" ] || continue
+        if delete_app_dir "$d"; then
+            echo "已删除应用数据：$d"
+        else
+            echo "未能完全删除应用数据：$d" >&2
+            rc=1
+        fi
+    done
+    delete_shared_workspaces || rc=1
+    if [ "$rc" -ne 0 ]; then
+        echo "警告：部分应用数据未能删除，请检查目录权限。" >&2
+        [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "部分应用数据未能删除，请检查应用数据目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    fi
+else
+    echo "保留应用数据，重装后可恢复。"
+fi
 exit 0

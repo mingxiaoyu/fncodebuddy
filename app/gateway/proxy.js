@@ -156,11 +156,24 @@ function isAdmin(req) {
 }
 
 // 浏览器带 Origin 时必须与请求的 Host 同源，防跨站请求借用 NAS 登录态（CSRF / 跨站 WebSocket）。
+// 注意：fnOS 统一网关转发时会丢掉 Host 的端口（例如 Host=192.168.3.184，Origin=http://192.168.3.184:5666），
+// 也会丢弃 Sec-Fetch-*；因此 Host 无端口时只按主机名比对（写接口另有 X-CodeBuddy-Request 自定义头防跨站）。
 function sameOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
+  let o;
   try {
-    return new URL(origin).host === req.headers.host;
+    o = new URL(origin);
+  } catch {
+    return false;
+  }
+  const rawHost = req.headers.host || '';
+  try {
+    const h = new URL(`http://${rawHost}`);
+    if (h.hostname.toLowerCase() !== o.hostname.toLowerCase()) return false;
+    if (!h.port) return true;
+    const originPort = o.port || (o.protocol === 'https:' ? '443' : '80');
+    return originPort === h.port;
   } catch {
     return false;
   }
@@ -206,8 +219,14 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: upstreamReady }));
     return;
   }
-  if (!isAdmin(req)) return deny(res, 403, 'CodeBuddy 仅管理员可用');
-  if (!sameOrigin(req)) return deny(res, 403, 'cross-origin request rejected');
+  if (!isAdmin(req)) {
+    log(`deny 403 non-admin method=${req.method} url=${req.url} isadmin=${req.headers['x-trim-isadmin'] || ''}`);
+    return deny(res, 403, 'CodeBuddy 仅管理员可用');
+  }
+  if (!sameOrigin(req)) {
+    log(`deny 403 origin method=${req.method} url=${req.url} host=${req.headers.host || ''} origin=${req.headers.origin || ''}`);
+    return deny(res, 403, 'cross-origin request rejected');
+  }
   if (!upstreamReady && !child && !cfg.noSpawn) return deny(res, 503, 'CodeBuddy 正在重启，请稍后刷新');
 
   const up = http.request({

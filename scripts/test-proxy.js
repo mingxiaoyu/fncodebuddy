@@ -84,6 +84,18 @@ function cleanup() {
   check('管理员加载首页 -> 200 text/html', r.status === 200 && /html/.test(r.headers['content-type'] || ''), `got ${r.status}`);
   check('响应无 X-Frame-Options', !('x-frame-options' in r.headers));
 
+  const assetMatch = r.body.match(/(?:src|href)="([^"]*\/assets\/[^"]+\.js)"/);
+  check('首页资源路径带网关前缀', !!assetMatch && assetMatch[1].startsWith('/app/codebuddy/assets/'), assetMatch ? assetMatch[1] : '未找到资源');
+  if (assetMatch) {
+    const assetPath = assetMatch[1];
+    r = await req(assetPath, admin);
+    check('管理员加载静态资源 -> 200', r.status === 200 && /javascript/.test(r.headers['content-type'] || ''), `got ${r.status} ${assetPath}`);
+    r = await req(assetPath, { ...admin, origin: 'http://nas.local:5666' });
+    check('网关 Host 不带端口 + 带端口 Origin -> 静态资源 200', r.status === 200, `got ${r.status} ${assetPath}`);
+    r = await req(assetPath);
+    check('无管理员头加载静态资源 -> 403', r.status === 403, `got ${r.status}`);
+  }
+
   r = await req('/app/codebuddy/api/v1/jobs', apiHdr);
   check('API 经代理注入 Bearer -> 200', r.status === 200, `got ${r.status} ${r.body.slice(0, 60)}`);
 
@@ -95,6 +107,16 @@ function cleanup() {
 
   r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, origin: 'http://nas.local:5666' });
   check('同源 Origin -> 200', r.status === 200, `got ${r.status}`);
+
+  // fnOS 网关切掉 Host 端口（同源页面仍带 Origin 端口）
+  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local', origin: 'http://nas.local:5666' });
+  check('网关 Host 无端口 + 同主机 Origin -> 200', r.status === 200, `got ${r.status}`);
+
+  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local:5666', origin: 'http://nas.local:9999' });
+  check('同主机不同端口 Origin -> 403', r.status === 403, `got ${r.status}`);
+
+  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local', origin: 'http://evil.example' });
+  check('不同主机 Origin（网关 Host 无端口）-> 403', r.status === 403, `got ${r.status}`);
 
   // SSE：先收到首块数据，且连接保持打开（不被缓冲、不被代理超时关闭）
   const { res, r: sreq } = await req('/app/codebuddy/api/v1/jobs/events', { ...apiHdr, accept: 'text/event-stream' }, { stream: true });

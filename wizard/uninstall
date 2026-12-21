@@ -1,0 +1,28 @@
+[
+  {
+    "stepTitle": "卸载数据",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "卸载应用时可以选择保留或删除应用数据。保留后重新安装可恢复账号、会话与设置。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_data_action",
+        "label": "数据处理方式",
+        "initValue": "keep",
+        "options": [
+          { "label": "保留数据（推荐）- 账号、会话、设置与日志保留，重装后可恢复", "value": "keep" },
+          { "label": "删除全部数据 - 删除应用数据目录中的全部内容（账号凭据、会话历史、设置、日志）及共享目录 codebuddy/workspace 内的文件，不可恢复", "value": "delete" }
+        ],
+        "rules": [
+          { "required": true, "message": "请选择数据处理方式" }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "警告：选择“删除全部数据”后，账号凭据、会话历史、应用设置、日志及工作区文件将被永久删除，无法恢复。"
+      }
+    ]
+  }
+]

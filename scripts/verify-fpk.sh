@@ -21,7 +21,7 @@ tar -tzf "$T/app.tgz" > "$T/app.txt"
 tar -tvzf "$T/app.tgz" > "$T/app-v.txt"
 
 echo "-- 包结构"
-for f in manifest app.tgz ICON.PNG ICON_256.PNG config/privilege config/resource wizard/install wizard/config; do
+for f in manifest app.tgz ICON.PNG ICON_256.PNG config/privilege config/resource wizard/install wizard/config wizard/uninstall; do
     grep -qx "$f" "$T/pkg.txt" || fail "缺少 $f"
 done
 for f in main _lib.sh install_init install_callback upgrade_init upgrade_callback \
