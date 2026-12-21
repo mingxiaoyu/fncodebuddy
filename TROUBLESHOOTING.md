@@ -10,6 +10,7 @@
 | 提示"正在重启" | codebuddy 子进程崩溃重启中，稍后刷新；反复出现看日志 |
 | 关闭网页后任务停了 | 权限模式为 `default` 时会等待批准；改为 `auto`，或用 Agent View 派发后台任务 |
 | 长时间不操作后页面断线 | 网关空闲超时所致；刷新页面，会回放历史并继续尾随 |
+| Agent 里报 `/bin/sh: ... node: not found` | 原因通常是 CodeBuddy 沙箱（auto 模式默认开启）把 `PATH` 固定为 `/usr/bin:/bin:/usr/sbin:/sbin`，看不到应用内置 node。代理已默认在 `--settings` 中设 `sandbox.enabled=false`，并注入 `CODEBUDDY_NODE_BIN` 与含内置 node 的 `PATH`；重新打包安装即可。需保留沙箱可设 `CB_SANDBOX=1`（此时需自行让 `node` 出现在沙箱 PATH 中） |
 
 ## 手工检查（SSH）
 

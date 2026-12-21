@@ -21,6 +21,14 @@ cb_resolve_paths() {
     fi
 
     NODE_BIN="${REAL_APP_DIR}/node/bin/node"
+    # 兜底：内置 node 缺失时用 fnOS Node.js 运行时应用或系统 node（不改全局配置）
+    if [ ! -x "${NODE_BIN}" ]; then
+        local _cand
+        for _cand in /var/apps/nodejs*/target/bin/node /var/apps/nodejs*/target/node/bin/node \
+                     /usr/trim/bin/node /usr/local/bin/node /usr/bin/node; do
+            [ -x "${_cand}" ] && { NODE_BIN="${_cand}"; break; }
+        done
+    fi
     CB_BIN="${REAL_APP_DIR}/codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"
     PROXY_JS="${REAL_APP_DIR}/gateway/proxy.js"
     CTL_JS="${REAL_APP_DIR}/gateway/ctl.js"
@@ -33,6 +41,38 @@ cb_resolve_paths() {
 }
 
 cb_log() { echo "[$(date '+%F %T')] $*" >> "${LOG}" 2>&1; }
+
+# 进程内 PATH 用的 Node 目录（内置优先；附加 fnOS Node.js 运行时应用的 npm/npx）
+cb_collect_node_dirs() {
+    NODE_DIRS="$(dirname "${NODE_BIN}")"
+    local rt
+    for rt in /var/apps/nodejs*/target/bin /var/apps/nodejs*/target/node/bin \
+              /usr/local/bin /usr/bin /usr/trim/bin; do
+        [ -x "${rt}/node" ] || continue
+        case ":${NODE_DIRS}:" in
+            *":${rt}:"*) ;;
+            *) NODE_DIRS="${NODE_DIRS}:${rt}" ;;
+        esac
+    done
+    export NODE_DIRS
+}
+
+# 应用私有 shim 目录：让 #!/usr/bin/env node、npx 等可用，不写 fnOS 全局配置
+cb_ensure_node_shims() {
+    local dir="${DATA_DIR}/bin" t
+    NODE_SHIM_DIR=""
+    mkdir -p "${dir}" 2>/dev/null || return 0
+    ln -sf "${NODE_BIN}" "${dir}/node" 2>/dev/null || true
+    for t in npm npx; do
+        local found
+        found="$(PATH="${NODE_DIRS}:${PATH:-/usr/local/bin:/usr/bin:/bin}" command -v "${t}" 2>/dev/null || true)"
+        if [ -n "${found}" ]; then
+            ln -sf "${found}" "${dir}/${t}" 2>/dev/null || true
+        fi
+    done
+    NODE_SHIM_DIR="${dir}"
+    export NODE_SHIM_DIR
+}
 
 # 把向导值写入 wizard.env（经校验），没有向导环境变量时从文件读取；两者都没有则用默认值。
 cb_load_settings() {

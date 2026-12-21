@@ -39,12 +39,11 @@ start() {
 
     cd "${WORKSPACE}" || { fail "无法进入工作目录 ${WORKSPACE}"; return 1; }
 
-    export PATH="${REAL_APP_DIR}/node/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
-    # 用户若安装了飞牛的 Node.js 运行时应用，则让 Agent 的 shell/MCP（npx 等）也能用到 npm
-    for rt in /var/apps/nodejs_v22/target/bin /var/apps/nodejs_v20/target/bin; do
-        [ -d "${rt}" ] && PATH="${PATH}:${rt}"
-    done
-    export PATH
+    cb_collect_node_dirs
+    cb_ensure_node_shims
+    # 全部只作用于本进程及其子进程：内置 node 优先，附加 fnOS Node.js 运行时应用（npm/npx）
+    export PATH="${NODE_SHIM_DIR:+${NODE_SHIM_DIR}:}${NODE_DIRS}:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+    export CB_NODE_BIN="${NODE_BIN}" CB_NODE_SHIM_DIR="${NODE_SHIM_DIR}"
     export HOME="${DATA_DIR}/home"
     export TERM="xterm-256color"
     export GW_SOCK="${SOCK}"

@@ -73,5 +73,5 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 ## 已知限制
 
-- 内置 Node 不含 npm/npx。需要 MCP（`npx`）时，请在应用中心另装"Node.js"运行时应用，本应用会自动把它加入 `PATH`。
+- 内置 Node 不含 npm/npx。需要 MCP（`npx`）时，请在应用中心另装"Node.js"运行时应用，本应用会自动把它加入进程内 `PATH`（并在数据目录 `bin/` 建私有 `node`/`npm`/`npx` shim），无需修改 fnOS 全局配置。
 - 飞牛统一网关对长连接的空闲超时、iframe 内的登录流程需在设备上实测，见 `TROUBLESHOOTING.md`。

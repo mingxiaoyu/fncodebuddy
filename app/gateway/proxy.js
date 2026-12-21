@@ -22,6 +22,8 @@ const cfg = {
   logFile: process.env.CB_LOG || '',
   crashFile: process.env.CB_CRASH_LOG || '',
   stopGraceMs: Number(process.env.CB_STOP_GRACE_MS || 20000),
+  nodeBin: process.env.CB_NODE_BIN || '',
+  nodeShimDir: process.env.CB_NODE_SHIM_DIR || '',
   // 测试用：不拉起子进程，只代理到已存在的上游
   noSpawn: process.env.CB_NO_SPAWN === '1',
 };
@@ -65,7 +67,12 @@ let failStreak = 0;
 let backoffMs = 1000;
 
 function childArgs() {
-  const settings = { autoUpdates: false };
+  const settings = {
+    autoUpdates: false,
+    // 沙箱会固定 PATH 为 /usr/bin:/bin:/usr/sbin:/sbin，内置 node 不在其中，导致 shell 里 `node: not found`。
+    // 默认关闭（权限仍由 --permission-mode 控制）；需沙箱时设 CB_SANDBOX=1 并自行保证 node 在沙箱 PATH 内。
+    sandbox: { enabled: process.env.CB_SANDBOX === '1' },
+  };
   if (cfg.retentionDays > 0) settings.cleanupPeriodDays = cfg.retentionDays;
   const args = [
     cfg.bin,
@@ -90,6 +97,10 @@ function childEnv() {
     DISABLE_AUTOUPDATER: '1',
   };
   if (cfg.retentionDays <= 0) env.CODEBUDDY_SESSION_HISTORY_CLEANUP = '0';
+  if (cfg.nodeBin) env.CODEBUDDY_NODE_BIN = cfg.nodeBin;
+  // 不依赖 fnOS 全局 PATH：把内置 node 目录（及私有 shim）注入子进程，供 #!/usr/bin/env node、MCP/npx 使用
+  const nodeDirs = [cfg.nodeShimDir, cfg.nodeBin ? path.dirname(cfg.nodeBin) : ''].filter(Boolean);
+  if (nodeDirs.length) env.PATH = `${nodeDirs.join(path.delimiter)}${path.delimiter}${env.PATH || ''}`;
   for (const k of ['GW_SOCK', 'GW_PW_FILE']) delete env[k];
   return env;
 }
