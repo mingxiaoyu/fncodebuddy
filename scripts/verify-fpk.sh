@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# 校验 fpk 产物。用法：verify-fpk.sh <fpk> <期望版本>
+# 校验 fpk 产物。用法：verify-fpk.sh <fpk> <期望版本> [x86|arm]
 set -euo pipefail
-FPK="${1:?用法: verify-fpk.sh <fpk> <版本>}"
-VER="${2:?用法: verify-fpk.sh <fpk> <版本>}"
+FPK="${1:?用法: verify-fpk.sh <fpk> <版本> [x86|arm]}"
+VER="${2:?用法: verify-fpk.sh <fpk> <版本> [x86|arm]}"
+PLATFORM="${3:-x86}"
+case "$PLATFORM" in
+    x86) NPM_CPU="x64";  OTHER_CPU="arm64"; EXPECT_MACHINE="0x3e" ;;
+    arm) NPM_CPU="arm64"; OTHER_CPU="x64"; EXPECT_MACHINE="0xb7" ;;
+    *) echo "ERROR: 未知平台 '$PLATFORM'（可选 x86 / arm）" >&2; exit 1 ;;
+esac
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -27,9 +33,13 @@ for f in node/bin/node gateway/proxy.js gateway/ctl.js ui/config ui/images/icon_
          codebuddy/node_modules/@tencent-ai/codebuddy-code/dist/codebuddy-headless.js; do
     grep -qx "$f" "$T/app.txt" || fail "app.tgz 缺少 $f"
 done
-grep -q '^codebuddy/node_modules/@lydell/node-pty-linux-x64/' "$T/app.txt" || fail "缺少 node-pty-linux-x64"
-grep -q '/vendor/ripgrep/x64-linux/' "$T/app.txt" || fail "缺少 ripgrep x64-linux"
+grep -q "^codebuddy/node_modules/@lydell/node-pty-linux-${NPM_CPU}/" "$T/app.txt" || fail "缺少 node-pty-linux-${NPM_CPU}"
+grep -q "/vendor/ripgrep/${NPM_CPU}-linux/" "$T/app.txt" || fail "缺少 ripgrep ${NPM_CPU}-linux"
+grep -q "^codebuddy/node_modules/@tencent-ai/sandbox-cli-linux-${NPM_CPU}/" "$T/app.txt" || fail "缺少 sandbox-cli-linux-${NPM_CPU}"
 if grep -qE 'node_modules/(@lydell/node-pty|@tencent-ai/sandbox-cli)-(win32|darwin)' "$T/app.txt"; then fail "混入了非 linux 的原生依赖"; fi
+if grep -q "node_modules/@lydell/node-pty-linux-${OTHER_CPU}/" "$T/app.txt"; then fail "混入了非 ${PLATFORM} 的 node-pty"; fi
+if grep -q "node_modules/@tencent-ai/sandbox-cli-linux-${OTHER_CPU}/" "$T/app.txt"; then fail "混入了非 ${PLATFORM} 的 sandbox-cli"; fi
+if grep -q "/vendor/ripgrep/${OTHER_CPU}-linux/" "$T/app.txt"; then fail "混入了非 ${PLATFORM} 的 ripgrep"; fi
 
 echo "-- 可执行位（owner x）"
 for f in cmd/main cmd/install_callback cmd/_lib.sh; do
@@ -48,18 +58,28 @@ I18N="$(grep -E '/dist/web-ui/assets/use-i18n-[^/]*\.js$' "$T/app.txt" | head -n
 [ -n "$I18N" ] || fail "找不到 web-ui 的 use-i18n 资源"
 tar -xzf "$T/app.tgz" -C "$T" "$I18N"
 grep -q 'catch{}return`zh`' "$T/$I18N" || fail "Web UI 默认语言补丁未生效"
-echo "-- ELF 架构（期望 x86_64 = 0x3e）"
-tar -xzf "$T/app.tgz" -C "$T" node/bin/node
-( cd "$T" && node -e "
-const b=require('fs').readFileSync('node/bin/node').subarray(0,20);
-if(b.toString('latin1',1,4)!=='ELF') throw new Error('not ELF');
-const m=b[18]|(b[19]<<8);
-console.log('node e_machine=0x'+m.toString(16));
-process.exit(m===0x3e?0:1);
-" ) || fail "node 不是 x86_64 ELF"
+
+echo "-- ELF 架构（${PLATFORM}，期望 e_machine=${EXPECT_MACHINE}）"
+PTY="codebuddy/node_modules/@lydell/node-pty-linux-${NPM_CPU}/prebuilds/linux-${NPM_CPU}/pty.node"
+RG="codebuddy/node_modules/@tencent-ai/codebuddy-code/vendor/ripgrep/${NPM_CPU}-linux/rg"
+SANDBOX="codebuddy/node_modules/@tencent-ai/sandbox-cli-linux-${NPM_CPU}/bin/sandbox-cli"
+tar -xzf "$T/app.tgz" -C "$T" node/bin/node "$PTY" "$RG" "$SANDBOX"
+node - "$T" "$EXPECT_MACHINE" node/bin/node "$PTY" "$RG" "$SANDBOX" <<'NODE' || fail "原生二进制不是 ${PLATFORM} ELF"
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, expectHex, ...files] = process.argv.slice(2);
+const expect = parseInt(expectHex, 16);
+for (const f of files) {
+  const b = fs.readFileSync(path.join(root, f)).subarray(0, 20);
+  if (b.toString('latin1', 1, 4) !== 'ELF') throw new Error(`${f} 不是 ELF`);
+  const m = b[18] | (b[19] << 8);
+  console.log(`${f}: e_machine=0x${m.toString(16)}`);
+  if (m !== expect) throw new Error(`${f} 架构不匹配: 0x${m.toString(16)} != 0x${expect.toString(16)}`);
+}
+NODE
 
 echo "-- manifest"
-grep -qE '^platform[[:space:]]*=[[:space:]]*x86[[:space:]]*$' "$T/manifest" || fail "platform 不是 x86"
+grep -qE "^platform[[:space:]]*=[[:space:]]*${PLATFORM}[[:space:]]*\$" "$T/manifest" || fail "platform 不是 ${PLATFORM}"
 grep -qE "^version[[:space:]]*=[[:space:]]*${VER}[[:space:]]*\$" "$T/manifest" || fail "version 与期望 ${VER} 不一致"
 grep -qE '^appname[[:space:]]*=[[:space:]]*codebuddy[[:space:]]*$' "$T/manifest" || fail "appname 不正确"
 echo "OK: $FPK"

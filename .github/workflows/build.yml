@@ -81,18 +81,18 @@ jobs:
             echo "::warning::未配置 FNPACK_KEY_B64/FNPACK_CERT_B64，产物为无签名调试包，不可上架"
           fi
 
-      - name: 构建 fpk
+      - name: 构建 fpk（x86 + ARM64）
         env:
           UPSTREAM_VERSION: ${{ steps.ver.outputs.version }}
           FNPACK_KEY: ${{ steps.sign.outputs.key }}
           FNPACK_CERT: ${{ steps.sign.outputs.cert }}
-        run: bash scripts/build.sh
+        run: bash scripts/build.sh all
 
-      - name: 代理集成测试（真实 codebuddy）
-        run: node scripts/test-proxy.js "$GITHUB_WORKSPACE/build/stage/app/codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"
+      - name: 代理集成测试（真实 codebuddy，x86）
+        run: node scripts/test-proxy.js "$GITHUB_WORKSPACE/build/stage-x86/app/codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"
 
-      - name: 生命周期冒烟测试（真实 cmd/main）
-        run: bash scripts/smoke-lifecycle.sh build/stage/app
+      - name: 生命周期冒烟测试（真实 cmd/main，x86）
+        run: bash scripts/smoke-lifecycle.sh build/stage-x86/app
 
       - name: 上传 artifact
         uses: actions/upload-artifact@v4

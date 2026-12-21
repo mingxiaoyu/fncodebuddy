@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 在 Linux 上对暂存目录里的应用跑一遍真实的生命周期：install_callback -> status -> restart -> stop。
-# 用法：bash scripts/smoke-lifecycle.sh [应用目录，默认 build/stage/app]
+# 用法：bash scripts/smoke-lifecycle.sh [应用目录，默认 build/stage-x86/app]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$(cd "${1:-$ROOT/build/stage/app}" && pwd)"
+APP="$(cd "${1:-$ROOT/build/stage-x86/app}" && pwd)"
 CMD="$ROOT/cmd"
 TMP="$(mktemp -d)"
 trap 'bash "$CMD/main" stop >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT

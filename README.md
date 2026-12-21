@@ -7,7 +7,7 @@
 
 ## 特性
 
-- 原生 fpk：内置 Node 22 与 CodeBuddy，不依赖 Docker，安装即用（仅 x86）。
+- 原生 fpk：内置 Node 22 与 CodeBuddy，不依赖 Docker，安装即用（支持 x86 与 ARM64）。
 - 仅通过飞牛**统一网关**访问（`/app/codebuddy`），复用 NAS 登录态；不监听局域网端口。
 - 入口仅**管理员**可见，应用以专用低权限用户 `codebuddy` 运行。
 - 崩溃自愈：子进程异常退出后自动重启，历史会话保留。
@@ -15,7 +15,7 @@
 
 ## 安装
 
-1. 到 [Releases](../../releases) 下载 `codebuddy-<版本>-x86.fpk`。
+1. 到 [Releases](../../releases) 下载对应架构的包：x86 选 `codebuddy-<版本>-x86.fpk`，ARM64 选 `codebuddy-<版本>-arm.fpk`。
 2. 飞牛应用中心 → 手动安装 → 选择 fpk，阅读并确认风险，选择"工具权限模式"。
 3. 桌面出现 **CodeBuddy Code** 图标，打开后在界面内登录 CodeBuddy 账号。
 
@@ -63,14 +63,15 @@ Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理
 
 ```bash
 # 需要 bash、node 22、npm、fnpack；Windows 使用 Git Bash
-FNPACK=/path/to/fnpack bash scripts/build.sh
+FNPACK=/path/to/fnpack bash scripts/build.sh          # 默认 x86
+FNPACK=/path/to/fnpack bash scripts/build.sh arm      # ARM64（arm64）
+FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 ```
 
-- 产物在 `dist/`。Windows 上 fnpack 不保留可执行位，`build.sh` 会对**无签名调试包**自动修复权限；签名包必须在 Linux 构建。
+- 产物在 `dist/`：`codebuddy-<版本>-x86.fpk` 与 `codebuddy-<版本>-arm.fpk`。Windows 上 fnpack 不保留可执行位，`build.sh` 会对**无签名调试包**自动修复权限；签名包必须在 Linux 构建。
 - 升级上游版本：修改 `VERSION`（或 `UPSTREAM_VERSION=x.y.z`），重新构建。
 
 ## 已知限制
 
-- 仅 x86：上游没有 linux-arm64 的 `node-pty`（终端面板依赖它）。
 - 内置 Node 不含 npm/npx。需要 MCP（`npx`）时，请在应用中心另装"Node.js"运行时应用，本应用会自动把它加入 `PATH`。
 - 飞牛统一网关对长连接的空闲超时、iframe 内的登录流程需在设备上实测，见 `TROUBLESHOOTING.md`。
