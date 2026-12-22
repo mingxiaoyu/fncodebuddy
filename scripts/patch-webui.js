@@ -23,3 +23,22 @@ if (n !== 1) { console.error(`默认语言补丁需要恰好匹配 1 处，实�
 
 fs.writeFileSync(file, src.replace(re, '$1`zh`'));
 console.log(`patched ${files[0]}: 默认界面语言 system -> zh`);
+
+// 浏览器预览探测（/api/v1/browser-preview/probe）上游用 UA "CodeBuddy-BrowserPreview/1.0" 请求目标站点；
+// 部分站点（如百度）只对该 UA 返回 CSP frame-ancestors，导致误判 frame-blocked，
+// 而真实 iframe 用桌面 Chrome UA 时并不被拦。统一改成常见 Chrome UA，与真实浏览器保持一致。
+const BROWSER_PREVIEW_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+const marker = '"User-Agent":"CodeBuddy-BrowserPreview/1.0"';
+const replacement = `"User-Agent":"${BROWSER_PREVIEW_UA}"`;
+for (const name of ['codebuddy-headless.js', 'codebuddy-lite-wb.mjs', 'codebuddy.js']) {
+  const filePath = path.join(pkgDir, 'dist', name);
+  const bundle = fs.readFileSync(filePath, 'utf8');
+  const hits = bundle.split(marker).length - 1;
+  if (hits !== 1) {
+    console.error(`${name}: 浏览器预览 probe UA 补丁需要恰好匹配 1 处，实际 ${hits}（上游代码可能已变化）`);
+    process.exit(1);
+  }
+  fs.writeFileSync(filePath, bundle.replace(marker, replacement));
+  console.log(`patched ${name}: browser preview probe UA -> Chrome`);
+}
