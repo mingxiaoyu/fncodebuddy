@@ -26,6 +26,10 @@ const cfg = {
   nodeShimDir: process.env.CB_NODE_SHIM_DIR || '',
   // 测试用：不拉起子进程，只代理到已存在的上游
   noSpawn: process.env.CB_NO_SPAWN === '1',
+  // 额外允许的浏览器 Origin（正常不需要；用于自定义域名反代且网关把 Host 改成 localhost 的场景）
+  allowedOrigins: new Set(
+    (process.env.CB_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  ),
 };
 
 function need(k) {
@@ -166,6 +170,18 @@ function isAdmin(req) {
 // 也会丢弃 Sec-Fetch-*；因此 Host 无端口时只按主机名比对（写接口另有 X-CodeBuddy-Request 自定义头防跨站）。
 // 经 FN Connect（xxx.fnos.net）访问时，网关转发给应用的 Host 固定为 localhost，而浏览器 Origin 是外网域名；
 // 此时改用浏览器不可伪造的 Sec-Fetch-Site 判断同源（cross-site / same-site 仍拒绝）。
+// 注意：Chrome 的 WebSocket 握手不发送 Sec-Fetch-*（只有 Origin），
+// 因此 WS 升级在 Host 为回环时额外放行 https 的 fnos.net 来源或 CB_ALLOWED_ORIGINS 配置的来源。
+function isLoopbackHost(host) {
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+}
+
+function isFnConnectOrigin(o) {
+  if (o.protocol !== 'https:') return false;
+  const h = o.hostname.toLowerCase();
+  return h === 'fnos.net' || h.endsWith('.fnos.net');
+}
+
 function sameOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
@@ -180,8 +196,12 @@ function sameOrigin(req) {
     const h = new URL(`http://${rawHost}`);
     const host = h.hostname.toLowerCase();
     if (host !== o.hostname.toLowerCase()) {
-      const loopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
-      return loopback && String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'same-origin';
+      if (!isLoopbackHost(host)) return false;
+      if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'same-origin') return true;
+      if (String(req.headers.upgrade || '').toLowerCase() === 'websocket') {
+        return isFnConnectOrigin(o) || cfg.allowedOrigins.has(o.origin.toLowerCase());
+      }
+      return false;
     }
     if (!h.port) return true;
     const originPort = o.port || (o.protocol === 'https:' ? '443' : '80');
@@ -254,16 +274,28 @@ const server = http.createServer((req, res) => {
   req.pipe(up);
 });
 
+// CodeBuddy 的 PTY WebSocket 在 upgrade 阶段按 /api/v1/... 匹配，不会像 HTTP 路由那样处理 --base-path 前缀；
+// 升级请求转发前去掉网关前缀（bus 等路径同时兼容带/不带前缀）。
+function upstreamUpgradePath(url) {
+  const p = cfg.prefix;
+  if (!p) return url;
+  if (url === p) return '/';
+  if (!url.startsWith(`${p}/`) && !url.startsWith(`${p}?`)) return url;
+  const rest = url.slice(p.length);
+  return rest.startsWith('?') ? `/${rest}` : rest;
+}
+
 server.on('upgrade', (req, socket, head) => {
-  const reject = (code, msg) => {
+  const reject = (code, msg, reason) => {
+    log(`deny ${code} upgrade reason=${reason} url=${req.url} host=${req.headers.host || ''} origin=${req.headers.origin || ''} sec-fetch-site=${req.headers['sec-fetch-site'] || ''} referer=${req.headers.referer || ''}`);
     socket.end(`HTTP/1.1 ${code} ${msg}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   };
-  if (!isAdmin(req)) return reject(403, 'Forbidden');
-  if (!sameOrigin(req)) return reject(403, 'Forbidden');
+  if (!isAdmin(req)) return reject(403, 'Forbidden', 'non-admin');
+  if (!sameOrigin(req)) return reject(403, 'Forbidden', 'origin');
   const up = net.connect(cfg.port, '127.0.0.1');
   up.on('connect', () => {
     const h = upstreamHeaders(req, true);
-    let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
+    let raw = `${req.method} ${upstreamUpgradePath(req.url)} HTTP/1.1\r\n`;
     for (const [k, v] of Object.entries(h)) raw += `${k}: ${Array.isArray(v) ? v.join(', ') : v}\r\n`;
     up.write(`${raw}\r\n`);
     if (head && head.length) up.write(head);

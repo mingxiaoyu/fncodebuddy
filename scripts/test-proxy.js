@@ -3,6 +3,7 @@
 // 用法：node scripts/test-proxy.js <codebuddy 的 bin/codebuddy 路径>
 const { spawn, execSync } = require('node:child_process');
 const http = require('node:http');
+const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -26,6 +27,7 @@ const proc = spawn(process.execPath, [path.join(__dirname, '..', 'app', 'gateway
     GW_SOCK: sock, CB_PORT: String(port), CB_BIN: bin,
     GW_PW_FILE: path.join(tmp, 'gateway.pw'), CB_LOG: logFile,
     CB_STOP_GRACE_MS: '5000',
+    CB_ALLOWED_ORIGINS: 'https://cb.example',
   },
   stdio: 'ignore',
 });
@@ -45,7 +47,45 @@ function req(pathname, headers = {}, opts = {}) {
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
     });
     r.on('error', reject);
-    r.end();
+    r.end(opts.body);
+  });
+}
+
+// 原始 WebSocket 升级握手（不走完整 ws 客户端，只取响应状态码）
+function wsUpgrade(pathname, headers = {}) {
+  return new Promise((resolve) => {
+    const key = Buffer.from('0123456789abcdef').toString('base64');
+    const s = net.connect(sock);
+    let buf = '';
+    let done = false;
+    const finish = (status) => {
+      if (done) return;
+      done = true;
+      s.destroy();
+      resolve(status);
+    };
+    s.on('connect', () => {
+      const h = {
+        host: 'nas.local:5666',
+        ...headers,
+        upgrade: 'websocket',
+        connection: 'Upgrade',
+        'sec-websocket-key': key,
+        'sec-websocket-version': '13',
+      };
+      let raw = `GET ${pathname} HTTP/1.1\r\n`;
+      for (const [k, v] of Object.entries(h)) raw += `${k}: ${v}\r\n`;
+      s.write(`${raw}\r\n`);
+    });
+    s.on('data', (c) => {
+      buf += c.toString('latin1');
+      if (buf.includes('\r\n\r\n')) {
+        const m = buf.match(/^HTTP\/1\.1 (\d{3})/);
+        finish(m ? Number(m[1]) : 0);
+      }
+    });
+    s.on('error', () => finish(0));
+    setTimeout(() => finish(0), 5000);
   });
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -130,6 +170,32 @@ function cleanup() {
   if (assetMatch) {
     r = await req(assetMatch[1], { ...admin, host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'same-origin' });
     check('FN Connect 加载静态资源 -> 200', r.status === 200, `got ${r.status} ${assetMatch[1]}`);
+  }
+
+  // WebSocket（终端 PTY）：经代理转发；Chrome 的 WS 握手不带 Sec-Fetch-Site，FN Connect 下需按 Origin 放行
+  const ptyHdr = { ...apiHdr, 'content-type': 'application/json' };
+  const pty = await req('/app/codebuddy/api/v1/pty', ptyHdr, { method: 'POST', body: JSON.stringify({ cols: 80, rows: 24 }) });
+  let ptyId = '';
+  try { ptyId = JSON.parse(pty.body).data.sessionId || ''; } catch { /* ignore */ }
+  check('创建 PTY 会话 -> 200', pty.status === 200 && !!ptyId, `got ${pty.status} ${pty.body.slice(0, 80)}`);
+  if (ptyId) {
+    const wsPath = `/app/codebuddy/api/v1/pty/${ptyId}/ws`;
+    let status = await wsUpgrade(wsPath, { ...admin, origin: 'http://nas.local:5666' });
+    check('同源 WebSocket 升级（含网关前缀）-> 101', status === 101, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://demo.fnos.net' });
+    check('FN Connect WebSocket（Host=localhost、无 Sec-Fetch-Site）-> 101', status === 101, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://cb.example' });
+    check('CB_ALLOWED_ORIGINS WebSocket -> 101', status === 101, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://evil.example' });
+    check('FN Connect 跨站 WebSocket -> 403', status === 403, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'http://demo.fnos.net' });
+    check('FN Connect 非 HTTPS Origin WebSocket -> 403', status === 403, `got ${status}`);
+
+    await req(`/app/codebuddy/api/v1/pty/${ptyId}`, apiHdr, { method: 'DELETE' });
   }
 
   // SSE：先收到首块数据，且连接保持打开（不被缓冲、不被代理超时关闭）

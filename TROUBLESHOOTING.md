@@ -8,6 +8,7 @@
 | 桌面图标打开空白 | 先用 `type: url`（新标签页）验证是否是 iframe 被拦；检查浏览器控制台 |
 | 提示"仅管理员可用" | 入口仅管理员可见，请用管理员账号 |
 | 静态资源或接口返回 403 | 看 `codebuddy-fnos.log` 里的 `deny 403`：`non-admin` 表示未经管理员登录态（网关未带 `X-Trim-Isadmin: true`）；`origin` 表示 Host/Origin 同源校验失败。fnOS 网关转发时会去掉 Host 端口，代理已兼容网关 Host 不带端口的情况；经 FN Connect（`xxx.fnos.net`）访问时网关会把 Host 改为 `localhost`，代理改用 `Sec-Fetch-Site: same-origin` 判断同源。升级应用后生效 |
+| 工作区工具点"终端"报 WebSocket 403 / 连不上 | 终端走 `wss://<域名>/app/codebuddy/api/v1/pty/<id>/ws`。Chrome 的 WebSocket 握手不发送 `Sec-Fetch-Site`，经 FN Connect 时 Host 又是 `localhost`，因此代理在 WS 升级（Host 为回环且无 `Sec-Fetch-Site`）时按 `Origin` 放行：仅允许 `https://*.fnos.net` 或 `CB_ALLOWED_ORIGINS`（逗号分隔的完整 Origin）配置的来源；非 WS 请求、跨站 Origin、`http://` 来源仍拒绝。同时代理会把升级路径的 `/app/codebuddy` 前缀去掉再转发给 CodeBuddy（其 PTY WS 路由不识别 `--base-path`）。日志里 `deny 403 upgrade reason=...` 可看具体拒绝原因。升级应用后生效 |
 | 提示"正在重启" | codebuddy 子进程崩溃重启中，稍后刷新；反复出现看日志 |
 | 关闭网页后任务停了 | 权限模式为 `default` 时会等待批准；改为 `auto`，或用 Agent View 派发后台任务 |
 | 长时间不操作后页面断线 | 网关空闲超时所致；刷新页面，会回放历史并继续尾随 |
