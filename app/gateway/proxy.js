@@ -164,6 +164,8 @@ function isAdmin(req) {
 // 浏览器带 Origin 时必须与请求的 Host 同源，防跨站请求借用 NAS 登录态（CSRF / 跨站 WebSocket）。
 // 注意：fnOS 统一网关转发时会丢掉 Host 的端口（例如 Host=192.168.3.184，Origin=http://192.168.3.184:5666），
 // 也会丢弃 Sec-Fetch-*；因此 Host 无端口时只按主机名比对（写接口另有 X-CodeBuddy-Request 自定义头防跨站）。
+// 经 FN Connect（xxx.fnos.net）访问时，网关转发给应用的 Host 固定为 localhost，而浏览器 Origin 是外网域名；
+// 此时改用浏览器不可伪造的 Sec-Fetch-Site 判断同源（cross-site / same-site 仍拒绝）。
 function sameOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
@@ -176,7 +178,11 @@ function sameOrigin(req) {
   const rawHost = req.headers.host || '';
   try {
     const h = new URL(`http://${rawHost}`);
-    if (h.hostname.toLowerCase() !== o.hostname.toLowerCase()) return false;
+    const host = h.hostname.toLowerCase();
+    if (host !== o.hostname.toLowerCase()) {
+      const loopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+      return loopback && String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'same-origin';
+    }
     if (!h.port) return true;
     const originPort = o.port || (o.protocol === 'https:' ? '443' : '80');
     return originPort === h.port;

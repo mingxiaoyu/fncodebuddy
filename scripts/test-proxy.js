@@ -118,6 +118,20 @@ function cleanup() {
   r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local', origin: 'http://evil.example' });
   check('不同主机 Origin（网关 Host 无端口）-> 403', r.status === 403, `got ${r.status}`);
 
+  // FN Connect 外网访问：网关把 Host 改成 localhost，Origin 仍是 https://<fnid>.fnos.net
+  const fnc = { ...apiHdr, host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'same-origin' };
+  r = await req('/app/codebuddy/api/v1/jobs', fnc);
+  check('FN Connect Host=localhost + 同源 Origin + Sec-Fetch-Site=same-origin -> 200', r.status === 200, `got ${r.status}`);
+  r = await req('/app/codebuddy/api/v1/jobs', { ...fnc, 'sec-fetch-site': 'cross-site' });
+  check('FN Connect 跨站 Sec-Fetch-Site -> 403', r.status === 403, `got ${r.status}`);
+  const { 'sec-fetch-site': _omit, ...fncNoFetch } = fnc;
+  r = await req('/app/codebuddy/api/v1/jobs', fncNoFetch);
+  check('FN Connect Host=localhost 且无 Sec-Fetch-Site -> 403', r.status === 403, `got ${r.status}`);
+  if (assetMatch) {
+    r = await req(assetMatch[1], { ...admin, host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'same-origin' });
+    check('FN Connect 加载静态资源 -> 200', r.status === 200, `got ${r.status} ${assetMatch[1]}`);
+  }
+
   // SSE：先收到首块数据，且连接保持打开（不被缓冲、不被代理超时关闭）
   const { res, r: sreq } = await req('/app/codebuddy/api/v1/jobs/events', { ...apiHdr, accept: 'text/event-stream' }, { stream: true });
   let first = '';

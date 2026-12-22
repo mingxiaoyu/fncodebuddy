@@ -7,7 +7,7 @@
 | 应用启动失败 | 看 `codebuddy-fnos.log` 最后几十行；应用中心里的报错来自生命周期脚本写入的信息 |
 | 桌面图标打开空白 | 先用 `type: url`（新标签页）验证是否是 iframe 被拦；检查浏览器控制台 |
 | 提示"仅管理员可用" | 入口仅管理员可见，请用管理员账号 |
-| 静态资源或接口返回 403 | 看 `codebuddy-fnos.log` 里的 `deny 403`：`non-admin` 表示未经管理员登录态（网关未带 `X-Trim-Isadmin: true`）；`origin` 表示 Host/Origin 同源校验失败。fnOS 网关转发时会去掉 Host 端口，代理已兼容网关 Host 不带端口的情况，升级应用后生效 |
+| 静态资源或接口返回 403 | 看 `codebuddy-fnos.log` 里的 `deny 403`：`non-admin` 表示未经管理员登录态（网关未带 `X-Trim-Isadmin: true`）；`origin` 表示 Host/Origin 同源校验失败。fnOS 网关转发时会去掉 Host 端口，代理已兼容网关 Host 不带端口的情况；经 FN Connect（`xxx.fnos.net`）访问时网关会把 Host 改为 `localhost`，代理改用 `Sec-Fetch-Site: same-origin` 判断同源。升级应用后生效 |
 | 提示"正在重启" | codebuddy 子进程崩溃重启中，稍后刷新；反复出现看日志 |
 | 关闭网页后任务停了 | 权限模式为 `default` 时会等待批准；改为 `auto`，或用 Agent View 派发后台任务 |
 | 长时间不操作后页面断线 | 网关空闲超时所致；刷新页面，会回放历史并继续尾随 |
