@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.191.6
+
+- 升级上游 `@tencent-ai/codebuddy-code` 至 2.191.6。
+- 修复停止应用后 codebuddy 子进程残留为孤儿（PPID=1）的问题：proxy 退出顺序修正、停止兜底按进程路径/用户名清理。
+
 ## 2.191.3
 
 - 首个版本：封装 `@tencent-ai/codebuddy-code@2.191.3`（x86 + ARM64）。

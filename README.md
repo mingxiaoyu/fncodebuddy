@@ -56,7 +56,7 @@ Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理
 
 ### GitHub Actions（推荐，官方产物以此为准）
 
-- 打 tag `v<codebuddy 版本>`（如 `v2.191.3`）或手动触发 `workflow_dispatch` 并填写版本。
+- 打 tag `v<codebuddy 版本>`（如 `v2.191.6`）或手动触发 `workflow_dispatch` 并填写版本。
 - 配置仓库 secrets `FNPACK_KEY_B64`、`FNPACK_CERT_B64`（开发者私钥与证书的 base64）则签名打包；不配置则产出无签名调试包。
 - 流程包含：脚本语法检查 → 构建 → 产物校验 → 代理集成测试（真实 codebuddy）→ 生命周期冒烟测试（真实 `cmd/main`）。
 
@@ -70,7 +70,7 @@ Windows PowerShell（无需 Git Bash / WSL，只构建 x64 `-x86.fpk`）：
 powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1
 
 # 也可指定上游版本或复用已有 fnpack
-powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.3
+powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.6
 powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -FnpPackPath C:\path\to\fnpack.exe
 ```
 
