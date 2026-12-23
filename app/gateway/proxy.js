@@ -327,21 +327,41 @@ function listen() {
 }
 
 // ---------- 退出 ----------
+// 注意顺序：必须先优雅地停掉 codebuddy 子进程，再关 server、退出。
+// 旧实现先 server.close() 再杀子进程，而 server.close() 会等待 SSE/WebSocket 长连接断开才返回，
+// 长连接不断 -> close() 永不回调 -> 上层 stop() 30s 超时强杀 proxy -> 子进程被丢成孤儿(PPID=1)。
 function shutdown(code) {
   if (stopping && code === undefined) return;
   stopping = true;
-  server.close();
+  const sock = cfg.sock;
   const finish = () => {
-    if (!cfg.sock.startsWith('\\\\')) { try { fs.unlinkSync(cfg.sock); } catch { /* ignore */ } }
+    if (!sock.startsWith('\\\\')) { try { fs.unlinkSync(sock); } catch { /* ignore */ } }
     process.exit(code || 0);
   };
-  if (!child) return finish();
-  const timer = setTimeout(() => {
-    try { child.kill('SIGKILL'); } catch { /* ignore */ }
-    setTimeout(finish, 500);
-  }, cfg.stopGraceMs);
-  child.once('exit', () => { clearTimeout(timer); finish(); });
-  try { child.kill('SIGTERM'); } catch { finish(); }
+  // 关闭 HTTP/WS 服务（停止接收新连接）。即使长连接未断，也在下方 forceTimer 超时后强制退出，
+  // 不再依赖 close() 的回调，避免被 SSE 长连接卡住。
+  try { server.close(); } catch { /* ignore */ }
+  // 兜底：无论子进程退出与否、server 是否关干净，最终都必须退出，避免残留 proxy。
+  const forceTimer = setTimeout(finish, cfg.stopGraceMs + 2000);
+
+  const stopChild = () => {
+    if (!child) return;
+    const t = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    }, cfg.stopGraceMs);
+    child.once('exit', () => clearTimeout(t));
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+  };
+
+  if (child) {
+    // 等子进程优雅退出后再收尾；若超时(forceTimer)则强制退出。
+    child.once('exit', () => { clearTimeout(forceTimer); finish(); });
+    stopChild();
+  } else {
+    // 没有子进程，立即收尾。
+    clearTimeout(forceTimer);
+    finish();
+  }
 }
 process.on('SIGTERM', () => shutdown(0));
 process.on('SIGINT', () => shutdown(0));
