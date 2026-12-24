@@ -98,7 +98,7 @@ cb_load_settings() {
     export CB_PERM CB_RETENTION_DAYS
 }
 
-# 工作区：优先 data-share 的 workspace，其次数据目录下的 workspace
+# 工作区：优先取 data-share 里的 workspace，其次 /var/apps/<app>/share/workspace，最后数据目录下的 workspace
 cb_resolve_workspace() {
     local p="" IFS=':'
     for p in ${TRIM_DATA_SHARE_PATHS:-}; do

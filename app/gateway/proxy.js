@@ -327,9 +327,13 @@ function listen() {
 }
 
 // ---------- 退出 ----------
-// 注意顺序：必须先优雅地停掉 codebuddy 子进程，再关 server、退出。
-// 旧实现先 server.close() 再杀子进程，而 server.close() 会等待 SSE/WebSocket 长连接断开才返回，
-// 长连接不断 -> close() 永不回调 -> 上层 stop() 30s 超时强杀 proxy -> 子进程被丢成孤儿(PPID=1)。
+// 退出流程：
+// - 立即关闭 HTTP/WS 服务（停止接收新连接），但不等待 server.close() 回调：
+//   SSE/WebSocket 长连接可能一直不断，等回调会卡住退出。
+// - 先给 codebuddy 子进程发 SIGTERM 让其优雅落盘，超过 stopGraceMs 再 SIGKILL；
+//   子进程退出后立即清理 socket 并退出。
+// - forceTimer 是最终兜底：即使收尾迟迟未完成也强制退出，
+//   避免被上层 `cmd/main stop` 超时 SIGKILL 后把子进程遗留成孤儿。
 function shutdown(code) {
   if (stopping && code === undefined) return;
   stopping = true;

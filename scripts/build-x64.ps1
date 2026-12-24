@@ -23,7 +23,7 @@ param(
     [Alias('Version')]
     [string]$UpstreamVersion = '',
 
-    # 本地小版本号（可选，非负整数）；留空/不传时读取 REVISION 文件。
+    # 本地小版本号（可选，非负整数）；不传时读取 REVISION 文件，显式传空字符串表示不带本地小版本。
     [AllowEmptyString()]
     [string]$Revision = '',
 
