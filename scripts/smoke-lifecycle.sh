@@ -39,7 +39,10 @@ bash "$CMD/main" restart
 "$NODE" "$APP/gateway/ctl.js" "$SOCK" health || fail "restart 后 health 失败"
 
 echo "-- 崩溃自愈：杀掉 codebuddy 子进程，supervisor 应在数秒内拉起"
-pkill -f "codebuddy-code/bin/codebuddy --serve" || fail "找不到 codebuddy 子进程"
+# codebuddy --serve 会改写 process.title，Linux 下 cmdline 变为
+# "CodeBuddy Serve: codebuddy --serve ..."，按完整路径匹配已失效，改为匹配命令名+参数。
+CB_PAT='codebuddy --serve'
+pkill -f -- "$CB_PAT" || fail "找不到 codebuddy 子进程"
 sleep 2
 for _ in $(seq 1 60); do "$NODE" "$APP/gateway/ctl.js" "$SOCK" health 2>/dev/null && OK=1 && break; sleep 1; done
 [ "${OK:-0}" = 1 ] || fail "子进程被杀后没有自愈"
@@ -48,5 +51,5 @@ echo "-- stop"
 bash "$CMD/main" stop
 if bash "$CMD/main" status; then fail "stop 后 status 应返回非 0"; fi
 [ ! -e "$SOCK" ] || fail "stop 后 app.sock 仍在"
-if pgrep -f "codebuddy-code/bin/codebuddy --serve" >/dev/null; then fail "stop 后仍有 codebuddy 进程"; fi
+if pgrep -f -- "$CB_PAT" >/dev/null; then fail "stop 后仍有 codebuddy 进程"; fi
 echo "OK: 生命周期冒烟测试通过"

@@ -102,12 +102,14 @@ stop() {
         rm -f "${PID_FILE}"
     fi
     # 兜底：清理可能残留的 codebuddy 服务进程（孤儿，PPID=1）。
-    # 注意不能用 `-u "$(id -u)"`：codebuddy 进程实际以专用用户（uid 966 等）运行，而本脚本运行用户未必是它，
-    # 导致匹配不到、孤儿残留。这里按程序路径精确匹配，不限定运行用户。
-    pkill -f "${CB_BIN} --serve" 2>/dev/null || true
-    # 再按专用用户名兜底一次（若该用户存在），确保 uid 差异下也能清干净。
+    # 1) 不加 `-u "$(id -u)"`：codebuddy 子进程以应用专用用户运行，与执行本脚本的用户不同，
+    #    按当前用户匹配会漏杀。
+    # 2) 不按完整 CB_BIN 路径匹配：--serve 启动后上游会改写 process.title，
+    #    Linux 下 /proc/<pid>/cmdline 变为 "CodeBuddy Serve: codebuddy --serve ..."（只剩 basename）。
+    pkill -f -- 'codebuddy --serve' 2>/dev/null || true
+    # 再按应用专用用户名 codebuddy 兜底一次（该用户不存在时忽略）。
     if command -v pkill >/dev/null 2>&1; then
-        pkill -u codebuddy -f --serve 2>/dev/null || true
+        pkill -u codebuddy -f -- 'codebuddy --serve' 2>/dev/null || true
     fi
     rm -f "${SOCK}"
     cb_log "stopped"
