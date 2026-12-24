@@ -2,14 +2,54 @@ name: Build CodeBuddy fpk
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - VERSION
+      - REVISION
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       upstream_version:
-        description: "CodeBuddy npm 版本（留空则读 VERSION 文件）"
+        description: "CodeBuddy 官方 npm 版本，如 2.191.6（留空则读 VERSION 文件；也可填完整包版本 2.191.6-1）"
         required: false
         default: ""
+      revision:
+        description: "本地小版本号（可选，非负整数；上游版本留空且此项留空时读 REVISION 文件）"
+        required: false
+        default: ""
+      release:
+        description: "是否创建/更新 Release"
+        required: false
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      upstream_version:
+        description: "CodeBuddy 官方 npm 版本"
+        required: true
+        type: string
+      revision:
+        description: "本地小版本号（可选，非负整数）"
+        required: false
+        type: string
+        default: ""
+      checkout_ref:
+        description: "要构建的 commit/ref（留空则用当前触发 ref）"
+        required: false
+        type: string
+        default: ""
+      release:
+        description: "是否创建/更新 Release"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      FNPACK_KEY_B64:
+        required: false
+      FNPACK_CERT_B64:
+        required: false
 
 permissions:
   contents: write
@@ -23,22 +63,70 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
 
       - name: 确定版本号
         id: ver
         env:
-          INPUT_VERSION: ${{ github.event.inputs.upstream_version }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.upstream_version }}
+          INPUT_REVISION: ${{ inputs.revision }}
+          INPUT_RELEASE: ${{ inputs.release }}
         run: |
           set -euo pipefail
-          V="${INPUT_VERSION:-}"
-          if [ -z "$V" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then V="${GITHUB_REF_NAME#v}"; fi
-          if [ -z "$V" ]; then V="$(tr -d '[:space:]' < VERSION)"; fi
-          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::非法版本号 $V"; exit 1; }
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "版本：$V"
+          raw=""
+          rev=""
+          if [ "$EVENT_NAME" = "workflow_call" ]; then
+            raw="$INPUT_VERSION"
+            rev="$INPUT_REVISION"
+          elif [ "$EVENT_NAME" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            raw="${GITHUB_REF_NAME#v}"
+          elif [ "$EVENT_NAME" = "push" ] || [ -z "$INPUT_VERSION" ]; then
+            raw="$(tr -d '[:space:]' < VERSION)"
+            rev="$INPUT_REVISION"
+            if [ -z "$rev" ]; then rev="$(tr -d '[:space:]' < REVISION 2>/dev/null || true)"; fi
+          else
+            # 手工指定上游版本时，revision 留空表示不带本地小版本
+            raw="$INPUT_VERSION"
+            rev="$INPUT_REVISION"
+          fi
 
-      - uses: actions/setup-node@v4
+          # 允许完整包版本（2.191.6-1）写在 tag 或手工输入的 upstream_version 里
+          if [[ "$raw" == *-* ]]; then
+            base="${raw%-*}"
+            tail="${raw##*-}"
+            [[ "$base" == *-* ]] && { echo "::error::非法版本号 $raw"; exit 1; }
+            if [ -n "$rev" ] && [ "$rev" != "$tail" ]; then
+              echo "::error::版本号里的本地小版本($tail)与 revision 输入($rev)不一致"; exit 1
+            fi
+            raw="$base"
+            rev="$tail"
+          fi
+
+          [[ "$raw" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::非法上游版本号 $raw"; exit 1; }
+          if [ -n "$rev" ]; then
+            [[ "$rev" =~ ^[0-9]+$ ]] || { echo "::error::非法本地小版本号 $rev（应为非负整数）"; exit 1; }
+          fi
+          V="${raw}${rev:+-$rev}"
+
+          release_tag=""
+          if [ "$EVENT_NAME" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            release_tag="v${V}"
+          elif [ "$INPUT_RELEASE" = "true" ]; then
+            release_tag="v${V}"
+          fi
+
+          echo "upstream_version=$raw" >> "$GITHUB_OUTPUT"
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "包版本：$V（上游 $raw，本地小版本：${rev:-无}），Release tag：${release_tag:-不发布}"
+
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -83,7 +171,8 @@ jobs:
 
       - name: 构建 fpk（x86 + ARM64）
         env:
-          UPSTREAM_VERSION: ${{ steps.ver.outputs.version }}
+          UPSTREAM_VERSION: ${{ steps.ver.outputs.upstream_version }}
+          REVISION: ${{ steps.ver.outputs.revision }}
           FNPACK_KEY: ${{ steps.sign.outputs.key }}
           FNPACK_CERT: ${{ steps.sign.outputs.cert }}
         run: bash scripts/build.sh all
@@ -98,7 +187,7 @@ jobs:
         run: bash scripts/test-uninstall.sh
 
       - name: 上传 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: codebuddy-fpk-${{ steps.ver.outputs.version }}
           path: |
@@ -108,9 +197,10 @@ jobs:
           retention-days: 30
 
       - name: 发布 Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        if: steps.ver.outputs.release_tag != ''
+        uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ steps.ver.outputs.release_tag }}
           files: |
             dist/*.fpk
             dist/SHA256SUMS

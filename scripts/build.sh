@@ -6,6 +6,7 @@
 # 环境变量：
 #   ARCH              目标架构，默认 x86；也可用第一个参数覆盖（x86 / arm / all）
 #   UPSTREAM_VERSION  codebuddy npm 版本，默认读 VERSION 文件
+#   REVISION          本地小版本号（可选，非负整数），默认读 REVISION 文件；留空表示没有
 #   NODE_VERSION      内置 Node 版本，默认 22.22.3
 #   FNPACK            fnpack 可执行文件路径，默认从 PATH 找
 #   FNPACK_KEY / FNPACK_CERT  都设置时签名打包，否则 --nosign（仅本地调试，不可上架）
@@ -31,7 +32,15 @@ case "$ARCH" in
         ;;
 esac
 
-VERSION="${UPSTREAM_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
+UPSTREAM_VERSION="${UPSTREAM_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
+if [ "${REVISION+x}" != "x" ]; then
+    if [ -f "$ROOT/REVISION" ]; then REVISION="$(tr -d '[:space:]' < "$ROOT/REVISION")"; else REVISION=""; fi
+fi
+[[ "$UPSTREAM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERROR: 非法上游版本号 '$UPSTREAM_VERSION'" >&2; exit 1; }
+if [ -n "$REVISION" ]; then
+    [[ "$REVISION" =~ ^[0-9]+$ ]] || { echo "ERROR: 非法本地小版本号 '$REVISION'（应为非负整数）" >&2; exit 1; }
+fi
+VERSION="${UPSTREAM_VERSION}${REVISION:+-$REVISION}"
 NODE_VERSION="${NODE_VERSION:-22.22.3}"
 FNPACK="${FNPACK:-fnpack}"
 STAGE="$ROOT/build/stage-${PLATFORM}"
@@ -41,7 +50,7 @@ DIST="$ROOT/dist"
 command -v "$FNPACK" >/dev/null 2>&1 || [ -x "$FNPACK" ] || { echo "ERROR: 找不到 fnpack（设置 FNPACK=路径）" >&2; exit 1; }
 command -v npm >/dev/null 2>&1 || { echo "ERROR: 需要 npm" >&2; exit 1; }
 
-echo "=== CodeBuddy ${VERSION} (${PLATFORM}, node ${NODE_VERSION}) ==="
+echo "=== CodeBuddy 包版本 ${VERSION}（上游 ${UPSTREAM_VERSION}，${PLATFORM}，node ${NODE_VERSION}）==="
 rm -rf "$STAGE"
 mkdir -p "$STAGE/app/node/bin" "$STAGE/app/codebuddy" "$CACHE" "$DIST"
 
@@ -58,12 +67,12 @@ echo '{"name":"codebuddy-runtime","private":true}' > "$STAGE/app/codebuddy/packa
     cd "$STAGE/app/codebuddy"
     npm install --omit=dev --os=linux --cpu="${NPM_CPU}" --libc=glibc \
         --no-audit --no-fund --ignore-scripts --loglevel=error \
-        "@tencent-ai/codebuddy-code@${VERSION}"
+        "@tencent-ai/codebuddy-code@${UPSTREAM_VERSION}"
 )
 CBDIR="$STAGE/app/codebuddy/node_modules/@tencent-ai/codebuddy-code"
 [ -f "$CBDIR/bin/codebuddy" ] || { echo "ERROR: 安装后缺少 bin/codebuddy" >&2; exit 1; }
 INSTALLED="$(cd "$CBDIR" && node -p "require('./package.json').version")"
-[ "$INSTALLED" = "$VERSION" ] || { echo "ERROR: 安装版本 $INSTALLED != $VERSION" >&2; exit 1; }
+[ "$INSTALLED" = "$UPSTREAM_VERSION" ] || { echo "ERROR: 安装版本 $INSTALLED != $UPSTREAM_VERSION" >&2; exit 1; }
 ls "$STAGE/app/codebuddy/node_modules/@lydell/" | grep -q "node-pty-linux-${NPM_CPU}" || { echo "ERROR: 缺少 node-pty-linux-${NPM_CPU}" >&2; exit 1; }
 [ -d "$STAGE/app/codebuddy/node_modules/@tencent-ai/sandbox-cli-linux-${NPM_CPU}" ] || { echo "ERROR: 缺少 sandbox-cli-linux-${NPM_CPU}" >&2; exit 1; }
 

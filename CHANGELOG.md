@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.191.6-1
+
+- 引入本地小版本号 `REVISION`（可选，非负整数）：包版本为 `<上游版本>` 或 `<上游版本>-<本地整数>`；上游未变但脚本有修改时递增即可触发 fnOS 升级。
+- 版本号变化（`VERSION` / `REVISION` 提交到 main）时自动触发构建并发布 Release。
+- 新增每日北京时间 02:00 检查上游 npm 版本的 GitHub Actions 工作流，发现更新自动同步 `VERSION` / `manifest` / `CHANGELOG` 并触发构建发布。
+
 ## 2.191.6
 
 - 升级上游 `@tencent-ai/codebuddy-code` 至 2.191.6。

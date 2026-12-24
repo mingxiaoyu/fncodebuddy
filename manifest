@@ -1,5 +1,5 @@
 appname=codebuddy
-version=2.191.6
+version=2.191.6-1
 display_name=CodeBuddy Code
 desc=非官方第三方飞牛 fnOS 封装（与腾讯无隶属关系）：把腾讯 CodeBuddy Code AI 编程助手封装为原生应用，内置官方 Web UI（对话、编辑器、终端）与 Node 22 运行时，不依赖 Docker，安装即用。服务在 NAS 上常驻运行，关闭网页后任务继续执行，历史会话保留并可随时恢复；入口仅管理员可见，通过飞牛统一网关访问，应用以低权限用户运行，支持工作区目录与授权目录，数据保存在应用数据目录，升级和重启不丢失。
 source=thirdparty

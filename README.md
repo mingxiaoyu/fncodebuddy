@@ -54,9 +54,17 @@ Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理
 
 ## 构建
 
+### 版本号
+
+- `VERSION`：官方 `@tencent-ai/codebuddy-code` 版本号（三段式 `x.y.z`），决定实际安装的上游包。
+- `REVISION`：可选的本地小版本号（非负整数，可留空/删除）。用于官方版本没变、但本仓库脚本或功能有修改时，让 fnOS 能识别为更高版本并升级。
+- 包版本（写入 `manifest`、文件名与 Release tag）：有 `REVISION` 时为 `<VERSION>-<REVISION>`（如 `2.191.6-1`），没有时为 `<VERSION>`（如 `2.191.6`）。fnOS 仅支持 `x.y.z` 或 `x.y.z-r` 形态，且 `-r` 为纯数字。
+
 ### GitHub Actions（推荐，官方产物以此为准）
 
-- 打 tag `v<codebuddy 版本>`（如 `v2.191.6`）或手动触发 `workflow_dispatch` 并填写版本。
+- 推送 `VERSION` 或 `REVISION` 变更到 `main`：自动构建并发布 Release（tag 为 `v<包版本>`）。
+- 打 tag `v<包版本>`（如 `v2.191.6-1`）或手动触发 `workflow_dispatch` 并填写版本。
+- 每天北京时间 02:00（UTC 18:00）自动检查官方 npm 版本：发现更新后自动修改 `VERSION` / `manifest` / `CHANGELOG`（本地小版本重置为 `1`，包版本如 `2.191.7-1`）、提交并打 tag，再触发构建发布。
 - 配置仓库 secrets `FNPACK_KEY_B64`、`FNPACK_CERT_B64`（开发者私钥与证书的 base64）则签名打包；不配置则产出无签名调试包。
 - 流程包含：脚本语法检查 → 构建 → 产物校验 → 代理集成测试（真实 codebuddy）→ 生命周期冒烟测试（真实 `cmd/main`）。
 
@@ -69,8 +77,9 @@ Windows PowerShell（无需 Git Bash / WSL，只构建 x64 `-x86.fpk`）：
 # 首次运行自动下载 Windows 版 fnpack 到 build/fnpack.exe，并校验 SHA256
 powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1
 
-# 也可指定上游版本或复用已有 fnpack
-powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.6
+# 也可指定上游版本、本地小版本（不传 -Revision 时读 REVISION 文件）或复用已有 fnpack
+powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.6 -Revision 1
+powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.6 -Revision ''
 powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -FnpPackPath C:\path\to\fnpack.exe
 ```
 
@@ -83,8 +92,9 @@ FNPACK=/path/to/fnpack bash scripts/build.sh arm      # ARM64（arm64）
 FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 ```
 
-- 产物在 `dist/`：`codebuddy-<版本>-x86.fpk` 与 `codebuddy-<版本>-arm.fpk`。Windows 上 fnpack 不保留可执行位，`build-x64.ps1` 与 `build.sh` 都会对**无签名调试包**自动修复权限并校验产物，因此 Windows 只能产出无签名调试包；签名包必须在 Linux 构建。
-- 升级上游版本：修改 `VERSION`（或 `UPSTREAM_VERSION=x.y.z`），重新构建。
+- 产物在 `dist/`：`codebuddy-<包版本>-x86.fpk` 与 `codebuddy-<包版本>-arm.fpk`。Windows 上 fnpack 不保留可执行位，`build-x64.ps1` 与 `build.sh` 都会对**无签名调试包**自动修复权限并校验产物，因此 Windows 只能产出无签名调试包；签名包必须在 Linux 构建。
+- 升级上游版本：修改 `VERSION`（或 `UPSTREAM_VERSION=x.y.z`），将 `REVISION` 重置为 `1`（或清空表示不带本地小版本），重新构建。
+- 官方版本不变但仓库脚本/功能有修改：把 `REVISION` 递增（如 `1` → `2`），重新构建即可在 fnOS 上作为新版本升级。
 
 ## 已知限制
 

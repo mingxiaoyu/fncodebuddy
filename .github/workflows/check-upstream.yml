@@ -1,0 +1,105 @@
+name: Check upstream CodeBuddy version
+
+# 每天北京时间 02:00（UTC 18:00）检查官方 npm 版本；有更新则同步版本号并触发构建。
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: check-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      updated: ${{ steps.check.outputs.updated }}
+      version: ${{ steps.check.outputs.version }}
+      revision: ${{ steps.check.outputs.revision }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: 检查上游版本并更新
+        id: check
+        run: |
+          set -euo pipefail
+          current="$(tr -d '[:space:]' < VERSION)"
+          latest="$(npm view @tencent-ai/codebuddy-code version --loglevel=error | tr -d '[:space:]')"
+          echo "当前上游版本：$current，npm 最新版本：$latest"
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::上游返回非法版本号 $latest"; exit 1; }
+          [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION 文件非法版本号 $current"; exit 1; }
+
+          if [ "$latest" = "$current" ]; then
+            echo "上游无更新"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 避免上游 latest 回退导致降级
+          if [ "$latest" != "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n1)" ]; then
+            echo "::warning::上游版本 $latest 低于当前版本 $current，跳过"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 上游版本变更后，本地小版本从 1 重新开始
+          revision="1"
+          pkg_version="${latest}-${revision}"
+          echo "$latest" > VERSION
+          echo "$revision" > REVISION
+          sed -i "s/^version=.*/version=${pkg_version}/" manifest
+
+          tmp="$(mktemp)"
+          {
+            echo "# Changelog"
+            echo
+            echo "## ${pkg_version}"
+            echo
+            echo "- 自动同步上游 \`@tencent-ai/codebuddy-code\` 至 ${latest}。"
+            echo
+            tail -n +3 CHANGELOG.md
+          } > "$tmp"
+          mv "$tmp" CHANGELOG.md
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION REVISION manifest CHANGELOG.md
+          git commit -m "chore(version): 自动同步上游 codebuddy-code 至 ${pkg_version}"
+          git push origin HEAD:main
+
+          tag="v${pkg_version}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::tag ${tag} 已存在"
+            exit 1
+          fi
+          git tag "$tag"
+          git push origin "$tag"
+
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "已同步至 ${pkg_version} 并触发构建"
+
+  build:
+    needs: check
+    if: needs.check.outputs.updated == 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      upstream_version: ${{ needs.check.outputs.version }}
+      revision: ${{ needs.check.outputs.revision }}
+      checkout_ref: ${{ needs.check.outputs.sha }}
+      release: true
+    secrets: inherit

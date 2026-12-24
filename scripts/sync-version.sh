@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# 把版本号写入 manifest。用法：sync-version.sh [版本] [manifest] [x86|arm]
+# 把包版本号写入 manifest。用法：sync-version.sh [版本] [manifest] [x86|arm]
+# 版本号格式：<上游 x.y.z> 或 <上游 x.y.z>-<本地整数小版本>
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 V="${1:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
-[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]] || { echo "ERROR: 非法版本号 '$V'" >&2; exit 1; }
+[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "ERROR: 非法版本号 '$V'（应为 x.y.z 或 x.y.z-r）" >&2; exit 1; }
 M="${2:-$ROOT/manifest}"
 P="${3:-}"
 if [ -n "$P" ]; then

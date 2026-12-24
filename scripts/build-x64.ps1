@@ -16,12 +16,16 @@
     powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.3
+    powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -UpstreamVersion 2.191.6 -Revision 1
 #>
 [CmdletBinding()]
 param(
     [Alias('Version')]
     [string]$UpstreamVersion = '',
+
+    # 本地小版本号（可选，非负整数）；留空/不传时读取 REVISION 文件。
+    [AllowEmptyString()]
+    [string]$Revision = '',
 
     [string]$NodeVersion = '',
 
@@ -115,8 +119,17 @@ $NodeArch = 'x64'
 if (-not $UpstreamVersion) {
     $UpstreamVersion = (Read-Utf8 (Join-Path $Root 'VERSION')).Trim()
 }
-if ($UpstreamVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$') {
-    Fail "非法版本号 '$UpstreamVersion'"
+if ($UpstreamVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+    Fail "非法上游版本号 '$UpstreamVersion'"
+}
+if (-not $PSBoundParameters.ContainsKey('Revision')) {
+    $revFile = Join-Path $Root 'REVISION'
+    if (Test-Path -LiteralPath $revFile -PathType Leaf) {
+        $Revision = (Read-Utf8 $revFile).Trim()
+    }
+}
+if ($Revision -and $Revision -notmatch '^[0-9]+$') {
+    Fail "非法本地小版本号 '$Revision'（应为非负整数）"
 }
 if (-not $NodeVersion) {
     $NodeVersion = if ($env:NODE_VERSION) { $env:NODE_VERSION } else { '22.22.3' }
@@ -124,7 +137,7 @@ if (-not $NodeVersion) {
 if ($NodeVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
     Fail "非法 Node 版本 '$NodeVersion'"
 }
-$Version = $UpstreamVersion
+$Version = if ($Revision) { "$UpstreamVersion-$Revision" } else { $UpstreamVersion }
 
 $BuildDir = Join-Path $Root 'build'
 $Stage = Join-Path $BuildDir "stage-$Platform"
@@ -175,7 +188,7 @@ if ($FnpPackPath) {
     }
 }
 
-Write-Host "=== CodeBuddy $Version ($Platform / $NpmCpu, node $NodeVersion) ==="
+Write-Host "=== CodeBuddy 包版本 $Version（上游 $UpstreamVersion，$Platform / $NpmCpu，node $NodeVersion）==="
 
 # --- 1. 暂存静态文件 ---
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
@@ -215,7 +228,7 @@ Push-Location $CbRoot
 try {
     & $NpmExe install --omit=dev --os=linux "--cpu=$NpmCpu" --libc=glibc `
         --no-audit --no-fund --ignore-scripts --loglevel=error `
-        "@tencent-ai/codebuddy-code@$Version"
+        "@tencent-ai/codebuddy-code@$UpstreamVersion"
     if ($LASTEXITCODE -ne 0) { Fail "npm install 失败（退出码 $LASTEXITCODE）" }
 } finally {
     Pop-Location
@@ -224,7 +237,7 @@ try {
 $CbDir = Join-Path $CbRoot 'node_modules\@tencent-ai\codebuddy-code'
 Assert (Test-Path -LiteralPath (Join-Path $CbDir 'bin\codebuddy') -PathType Leaf) '安装后缺少 bin/codebuddy'
 $installed = (Read-Utf8 (Join-Path $CbDir 'package.json') | ConvertFrom-Json).version
-Assert ($installed -eq $Version) "安装版本 $installed != $Version"
+Assert ($installed -eq $UpstreamVersion) "安装版本 $installed != $UpstreamVersion"
 Assert (Test-Path -LiteralPath (Join-Path $CbRoot "node_modules\@lydell\node-pty-linux-$NpmCpu") -PathType Container) "缺少 node-pty-linux-$NpmCpu"
 Assert (Test-Path -LiteralPath (Join-Path $CbRoot "node_modules\@tencent-ai\sandbox-cli-linux-$NpmCpu") -PathType Container) "缺少 sandbox-cli-linux-$NpmCpu"
 
