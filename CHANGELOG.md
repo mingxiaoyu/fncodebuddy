@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.192.0-1
+
+- 自动同步上游 `@tencent-ai/codebuddy-code` 至 2.192.0。
+
 ## 2.191.9-3
 
 - 修复飞牛 App 局域网内打开 CodeBuddy 时页面空白、静态资源与接口返回 403 的问题：App 内置 WebView/代理会把 Host 改写为局域网 IP，而页面 Origin 是 `https://<fnid>.app.5ddd.com:<端口>`；网关同源校验现按浏览器不可伪造的 `Sec-Fetch-Site` 判断，`same-origin` 放行，`cross-site` / `same-site` 拒绝，并将 `CB_ALLOWED_ORIGINS` 扩展到普通 HTTP 请求。
