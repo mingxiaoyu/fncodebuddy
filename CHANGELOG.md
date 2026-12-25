@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.191.9-3
+
+- 修复飞牛 App 局域网内打开 CodeBuddy 时页面空白、静态资源与接口返回 403 的问题：App 内置 WebView/代理会把 Host 改写为局域网 IP，而页面 Origin 是 `https://<fnid>.app.5ddd.com:<端口>`；网关同源校验现按浏览器不可伪造的 `Sec-Fetch-Site` 判断，`same-origin` 放行，`cross-site` / `same-site` 拒绝，并将 `CB_ALLOWED_ORIGINS` 扩展到普通 HTTP 请求。
+- 终端 WebSocket 升级兼容飞牛 App / 本地反代场景：Host 与 Origin 不一致且无 `Sec-Fetch-Site` 时，放行 `https://*.fnos.net`、`https://*.5ddd.com` 及 `CB_ALLOWED_ORIGINS` 来源。
+- 更新 `TROUBLESHOOTING.md` 的 403 与 WebSocket 排错说明，并补充对应回归测试。
+
 ## 2.191.9-2
 
 - 安装与应用设置向导新增 npm 镜像源选择，默认腾讯云镜像（`https://mirrors.cloud.tencent.com/npm/`），可选阿里云 npmmirror、华为云、npm 官方源；写入应用私有 `home/.npmrc` 并注入 `npm_config_registry`，供 MCP / `npx` 等使用。
