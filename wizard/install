@@ -10,7 +10,7 @@
         "type": "checkbox",
         "field": "wizard_agree_risk",
         "label": "风险确认",
-        "tip": "应用以独立低权限用户 codebuddy 运行，仅管理员可见入口，仅通过飞牛统一网关访问，不监听局域网端口。工作区位于共享目录 codebuddy/workspace；如需访问其他目录，请在应用设置中授权。请勿把该应用通过任何方式直接暴露到公网。",
+        "tip": "应用以独立低权限用户 codebuddy 运行，仅管理员可见入口，仅通过飞牛统一网关访问，不监听局域网端口。工作区位于共享目录 codebuddy/workspace（应用也拥有 codebuddy 根目录权限）；如需访问其他目录，请在应用设置中授权。请勿把该应用通过任何方式直接暴露到公网。",
         "options": [
           { "label": "我已知悉：Agent 可在 NAS 上执行命令，我会自行评估风险并妥善保管账号凭据", "value": "risk" }
         ],
@@ -36,6 +36,18 @@
           { "label": "acceptEdits：自动接受文件编辑，其它命令仍需批准", "value": "acceptEdits" },
           { "label": "default：每次都询问（关闭网页后会暂停等待批准）", "value": "default" },
           { "label": "bypassPermissions：跳过全部确认（高危）", "value": "bypassPermissions" }
+        ]
+      },
+      {
+        "type": "select",
+        "field": "wizard_npm_registry",
+        "label": "npm 镜像源（MCP / npx 安装依赖使用）",
+        "initValue": "https://mirrors.cloud.tencent.com/npm/",
+        "options": [
+          { "label": "腾讯云镜像（默认） - https://mirrors.cloud.tencent.com/npm/", "value": "https://mirrors.cloud.tencent.com/npm/" },
+          { "label": "阿里云 npmmirror - https://registry.npmmirror.com/", "value": "https://registry.npmmirror.com/" },
+          { "label": "华为云镜像 - https://repo.huaweicloud.com/repository/npm/", "value": "https://repo.huaweicloud.com/repository/npm/" },
+          { "label": "npm 官方源 - https://registry.npmjs.org/", "value": "https://registry.npmjs.org/" }
         ]
       },
       {

@@ -5,7 +5,8 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "${DIR}/_lib.sh"
 cb_resolve_paths
 cb_load_settings
-cb_log "config_callback: permission=${CB_PERM} retention=${CB_RETENTION_DAYS}"
+cb_apply_npm_registry
+cb_log "config_callback: permission=${CB_PERM} retention=${CB_RETENTION_DAYS} npm_registry=${CB_NPM_REGISTRY}"
 if cb_running; then
     "${DIR}/main" restart || cb_log "config_callback: restart failed, see log"
 fi

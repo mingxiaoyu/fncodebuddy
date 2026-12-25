@@ -15,6 +15,18 @@
         ]
       },
       {
+        "type": "select",
+        "field": "wizard_npm_registry",
+        "label": "npm 镜像源（MCP / npx 安装依赖使用）",
+        "initValue": "https://mirrors.cloud.tencent.com/npm/",
+        "options": [
+          { "label": "腾讯云镜像（默认） - https://mirrors.cloud.tencent.com/npm/", "value": "https://mirrors.cloud.tencent.com/npm/" },
+          { "label": "阿里云 npmmirror - https://registry.npmmirror.com/", "value": "https://registry.npmmirror.com/" },
+          { "label": "华为云镜像 - https://repo.huaweicloud.com/repository/npm/", "value": "https://repo.huaweicloud.com/repository/npm/" },
+          { "label": "npm 官方源 - https://registry.npmjs.org/", "value": "https://registry.npmjs.org/" }
+        ]
+      },
+      {
         "type": "text",
         "field": "wizard_retention_days",
         "label": "会话历史保留天数（0 = 永不自动清理）",

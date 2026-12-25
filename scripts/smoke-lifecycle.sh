@@ -9,11 +9,12 @@ TMP="$(mktemp -d)"
 trap 'bash "$CMD/main" stop >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; [ -f "$TMP/var/codebuddy-fnos.log" ] && tail -n 40 "$TMP/var/codebuddy-fnos.log" >&2; exit 1; }
 
-mkdir -p "$TMP/var" "$TMP/share/workspace" "$TMP/ext"
+mkdir -p "$TMP/var" "$TMP/share/codebuddy/workspace" "$TMP/ext"
 export TRIM_APPNAME=codebuddy TRIM_APPDEST="$APP" TRIM_PKGVAR="$TMP/var"
 export TRIM_TEMP_LOGFILE="$TMP/err.log"
-export TRIM_DATA_SHARE_PATHS="$TMP/share/workspace" TRIM_DATA_ACCESSIBLE_PATHS="$TMP/ext"
+export TRIM_DATA_SHARE_PATHS="$TMP/share/codebuddy:$TMP/share/codebuddy/workspace" TRIM_DATA_ACCESSIBLE_PATHS="$TMP/ext"
 export wizard_permission_mode=acceptEdits wizard_retention_days=30
+export wizard_npm_registry=https://registry.npmmirror.com/
 
 echo "-- install_callback（会拉起服务）"
 bash "$CMD/install_callback"
@@ -25,7 +26,10 @@ N="$("$NODE" "$APP/gateway/ctl.js" "$SOCK" jobs)" || fail "jobs 查询失败"
 echo "运行中任务数: $N"
 
 echo "-- 配置是否按向导值传入"
-grep -q 'perm=acceptEdits retention=30' "$TMP/var/codebuddy-fnos.log" || fail "日志中没有向导参数"
+grep -q 'workspace=' "$TMP/var/codebuddy-fnos.log" || fail "日志中没有工作区路径"
+grep -q "workspace=$TMP/share/codebuddy/workspace" "$TMP/var/codebuddy-fnos.log" || fail "工作区未使用 data-share 声明的 codebuddy/workspace 目录"
+grep -q 'perm=acceptEdits retention=30 npm_registry=https://registry.npmmirror.com/' "$TMP/var/codebuddy-fnos.log" || fail "日志中没有向导参数"
+grep -qx 'registry=https://registry.npmmirror.com/' "$TMP/var/home/.npmrc" || fail "home/.npmrc 未写入 NPM 镜像源"
 grep -q "add_dirs=$TMP/ext" "$TMP/var/codebuddy-fnos.log" || fail "授权目录没有传入 --add-dir"
 PW_MODE="$(stat -c '%a' "$TMP/var/gateway.pw")"
 [ "$PW_MODE" = "600" ] || fail "gateway.pw 权限应为 600，实际 $PW_MODE"

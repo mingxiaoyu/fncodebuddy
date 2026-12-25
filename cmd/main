@@ -33,6 +33,7 @@ start() {
     rm -f "${PID_FILE}" "${SOCK}" "${DATA_DIR}/crash.log"
 
     cb_load_settings
+    cb_apply_npm_registry
     cb_resolve_workspace
     cb_resolve_add_dirs
     cb_pick_port || { fail "找不到可用的内部端口（18790-18830 均被占用）"; return 1; }
@@ -51,7 +52,7 @@ start() {
     export CB_BIN CB_LOG="${LOG}" CB_CRASH_LOG="${DATA_DIR}/crash.log"
     export CB_BASE_PATH="/app/codebuddy"
 
-    cb_log "workspace=${WORKSPACE} port=${CB_PORT} perm=${CB_PERM} retention=${CB_RETENTION_DAYS} add_dirs=${CB_ADD_DIRS:-none}"
+    cb_log "workspace=${WORKSPACE} port=${CB_PORT} perm=${CB_PERM} retention=${CB_RETENTION_DAYS} npm_registry=${CB_NPM_REGISTRY} add_dirs=${CB_ADD_DIRS:-none}"
 
     local runner=()
     if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ]; then

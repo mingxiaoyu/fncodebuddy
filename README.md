@@ -16,7 +16,7 @@
 ## 安装
 
 1. 到 [Releases](../../releases) 下载对应架构的包：x86 选 `codebuddy-<版本>-x86.fpk`，ARM64 选 `codebuddy-<版本>-arm.fpk`。
-2. 飞牛应用中心 → 手动安装 → 选择 fpk，阅读并确认风险，选择"工具权限模式"。
+2. 飞牛应用中心 → 手动安装 → 选择 fpk，阅读并确认风险，选择"工具权限模式"、会话保留天数与 npm 镜像源（默认腾讯云镜像）。
 3. 桌面出现 **CodeBuddy Code** 图标，打开后在界面内登录 CodeBuddy 账号。
 
 > 无签名的调试包只能在你自己的设备上手动安装，不能提交应用中心上架。
@@ -39,12 +39,26 @@
 | `default` | 每次都询问 |
 | `bypassPermissions` | 跳过全部确认，高危 |
 
+### npm 镜像源（安装或"应用设置"里修改，默认腾讯云）
+
+MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；设置写入应用数据目录的 `home/.npmrc` 并注入 `npm_config_registry`。
+
+| 镜像源 | 地址 |
+|---|---|
+| 腾讯云（默认） | `https://mirrors.cloud.tencent.com/npm/` |
+| 阿里云 npmmirror | `https://registry.npmmirror.com/` |
+| 华为云 | `https://repo.huaweicloud.com/repository/npm/` |
+| npm 官方 | `https://registry.npmjs.org/` |
+
 ### 目录
 
-- 工作区：共享目录 `codebuddy/workspace`（可在文件管理器里看到）。
+- 工作区：共享目录 `codebuddy/workspace`（可在文件管理器里看到）；同时声明共享根目录 `codebuddy`，应用对根目录也具备访问权限。
 - 其它目录：在应用设置里**授权目录**，应用会把这些目录加入 Agent 的可访问范围。
-- 数据：应用数据目录下的 `home/.codebuddy`（账号、会话、设置），升级和重启不丢失。
-- 卸载：卸载向导可选择保留数据或删除全部数据（清空应用数据目录，并删除共享目录 `codebuddy/workspace` 内文件）。
+- 数据：应用数据目录下的 `home/.codebuddy`（账号、会话、设置）与 `home/.local/share/CodeBuddyExtension/Data/Public/auth`（登录凭据），升级和重启不丢失。
+- 卸载：卸载向导可选择：
+  - **保留全部数据**：账号登录信息、会话、设置与日志保留，重装后可恢复。
+  - **删除数据，但保留登录信息**：删除会话历史、应用设置、日志与共享目录 `codebuddy/workspace`、`codebuddy` 根目录内文件，仅保留账号登录凭据，重装后无需重新登录。
+  - **删除全部数据**：清空应用数据目录全部内容（含登录凭据），并删除共享目录 `codebuddy/workspace`、`codebuddy` 根目录内文件。
 - 日志：应用数据目录下的 `codebuddy-fnos.log`。
 
 ## 安全

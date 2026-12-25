@@ -10,6 +10,7 @@
 | 静态资源或接口返回 403 | 看 `codebuddy-fnos.log` 里的 `deny 403`：`non-admin` 表示未经管理员登录态（网关未带 `X-Trim-Isadmin: true`）；`origin` 表示 Host/Origin 同源校验失败。fnOS 网关转发时会去掉 Host 端口，代理已兼容网关 Host 不带端口的情况；经 FN Connect（`xxx.fnos.net`）访问时网关会把 Host 改为 `localhost`，代理改用 `Sec-Fetch-Site: same-origin` 判断同源。升级应用后生效 |
 | 工作区工具点"终端"报 WebSocket 403 / 连不上 | 终端走 `wss://<域名>/app/codebuddy/api/v1/pty/<id>/ws`。Chrome 的 WebSocket 握手不发送 `Sec-Fetch-Site`，经 FN Connect 时 Host 又是 `localhost`，因此代理在 WS 升级（Host 为回环且无 `Sec-Fetch-Site`）时按 `Origin` 放行：仅允许 `https://*.fnos.net` 或 `CB_ALLOWED_ORIGINS`（逗号分隔的完整 Origin）配置的来源；非 WS 请求、跨站 Origin、`http://` 来源仍拒绝。同时代理会把升级路径的 `/app/codebuddy` 前缀去掉再转发给 CodeBuddy（其 PTY WS 路由不识别 `--base-path`）。日志里 `deny 403 upgrade reason=...` 可看具体拒绝原因。升级应用后生效 |
 | 提示"正在重启" | codebuddy 子进程崩溃重启中，稍后刷新；反复出现看日志 |
+| npm / `npx` 安装依赖很慢或超时 | 在"应用设置"中切换 npm 镜像源（默认腾讯云）；设置写入应用数据目录的 `home/.npmrc` 并注入 `npm_config_registry`，修改后重启服务生效 |
 | 关闭网页后任务停了 | 权限模式为 `default` 时会等待批准；改为 `auto`，或用 Agent View 派发后台任务 |
 | 长时间不操作后页面断线 | 网关空闲超时所致；刷新页面，会回放历史并继续尾随 |
 | Agent 里报 `/bin/sh: ... node: not found` | 原因通常有两层：① CodeBuddy 沙箱（auto 模式默认开启）把 `PATH` 固定为 `/usr/bin:/bin:/usr/sbin:/sbin`，看不到应用内置 node；② CodeBuddy shell 快照/登录 rc 会重置 `PATH`。代理已默认在 `--settings` 中设 `sandbox.enabled=false`，并在子进程中注入 `CODEBUDDY_NODE_BIN`、`PATH` 及 `CODEBUDDY_SHELL_PREPEND_PATH`（指向内置 node 目录与私有 shim；快照加载后再前置到 shell PATH）。重新打包安装即可。需保留沙箱可设 `CB_SANDBOX=1`（此时需自行让 `node` 出现在沙箱 PATH 中） |

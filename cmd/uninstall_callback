@@ -1,11 +1,25 @@
 #!/bin/bash
-# 卸载清理后：按向导选择保留或删除应用数据；只清空平台管理的目录内容，不删除目录本身。
+# 卸载清理后：按向导选择保留全部数据、删除数据但保留登录信息，或删除全部数据；只清空平台管理的目录内容，不删除目录本身。
 set -uo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_lib.sh
 . "${DIR}/_lib.sh"
 cb_resolve_paths
+
+# 登录信息可能所在的位置（相对应用数据目录 / HOME）；删除数据时可选择仅保留这些路径。
+CB_LOGIN_KEEP_PATHS=(
+    "home/.local/share/CodeBuddyExtension/Data/Public/auth"
+    "home/.codebuddy/auth"
+    "home/.codebuddy/auth.json"
+    "home/.codebuddy/.credentials.json"
+    "home/.codebuddy/credentials.json"
+    ".local/share/CodeBuddyExtension/Data/Public/auth"
+    ".codebuddy/auth"
+    ".codebuddy/auth.json"
+    ".codebuddy/.credentials.json"
+    ".codebuddy/credentials.json"
+)
 
 # 清空目录内容（含隐藏文件），目录本身保留给平台管理。
 delete_contents() {
@@ -15,6 +29,25 @@ delete_contents() {
     [ -d "$d" ] || return 0
     rm -rf -- "$d"/* "$d"/.[!.]* "$d"/..?* 2>/dev/null || true
     [ -z "$(ls -A -- "$d" 2>/dev/null)" ]
+}
+
+# 清空目录内容（含隐藏文件），但跳过需要保留的路径（登录信息暂存目录、嵌套声明的共享目录等）。
+delete_contents_except() {
+    local d="$1"; shift
+    local entry keep skip rc=0
+    [ -n "$d" ] || return 1
+    [ "$d" != "/" ] || return 1
+    [ -d "$d" ] || return 0
+    for entry in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        skip=0
+        for keep in "$@"; do
+            if [ -n "$keep" ] && [ "$entry" = "$keep" ]; then skip=1; break; fi
+        done
+        [ "$skip" -eq 1 ] && continue
+        rm -rf -- "$entry" 2>/dev/null || rc=1
+    done
+    return "$rc"
 }
 
 delete_app_dir() {
@@ -29,44 +62,144 @@ delete_app_dir() {
     delete_contents "$d"
 }
 
+delete_app_dir_keep_login() {
+    local d="${1%/}"
+    [ -n "$d" ] || return 1
+    [ "$d" != "/" ] || return 1
+    [ -d "$d" ] || return 0
+    if [ "$(basename -- "$d")" != "${APP_NAME}" ]; then
+        echo "跳过非本应用目录：$d" >&2
+        return 1
+    fi
+
+    local rel src stage="" rc=0 restore_failed=0
+    local -a staged=()
+    # 先把登录信息复制到目录内临时暂存目录，再清空其余内容；暂存失败则不删除原数据。
+    for rel in "${CB_LOGIN_KEEP_PATHS[@]}"; do
+        src="$d/$rel"
+        [ -e "$src" ] || [ -L "$src" ] || continue
+        if [ -z "$stage" ]; then
+            stage="$(mktemp -d "${d}/.keep-login.XXXXXX" 2>/dev/null)" || {
+                echo "未能创建登录信息暂存目录，未删除：$d" >&2
+                return 1
+            }
+        fi
+        mkdir -p -- "$stage/$(dirname -- "$rel")" 2>/dev/null || {
+            echo "未能暂存登录信息：$src" >&2
+            rm -rf -- "$stage" 2>/dev/null || true
+            return 1
+        }
+        if ! cp -a -- "$src" "$stage/$rel" 2>/dev/null; then
+            echo "未能暂存登录信息：$src" >&2
+            rm -rf -- "$stage" 2>/dev/null || true
+            return 1
+        fi
+        staged+=("$rel")
+    done
+
+    delete_contents_except "$d" "$stage" || rc=1
+
+    for rel in ${staged[@]+"${staged[@]}"}; do
+        mkdir -p -- "$d/$(dirname -- "$rel")" 2>/dev/null || { restore_failed=1; continue; }
+        cp -a -- "$stage/$rel" "$d/$rel" 2>/dev/null || restore_failed=1
+    done
+    if [ "$restore_failed" -eq 0 ]; then
+        [ -z "$stage" ] || rm -rf -- "$stage" 2>/dev/null || true
+    else
+        echo "警告：部分登录信息未能恢复，暂存于：$stage" >&2
+        rc=1
+    fi
+    return "$rc"
+}
+
 delete_shared_workspaces() {
-    local p="" IFS=':'
+    local p q rel child d
+    local -a shares=()
+    local -a keep_entries=()
+    local IFS=':'
     for p in ${TRIM_DATA_SHARE_PATHS:-}; do
         [ -n "$p" ] || continue
         p="${p%/}"
         case "$p" in
-            */"${APP_NAME}"/workspace)
-                [ -d "$p" ] || continue
-                if delete_contents "$p"; then
-                    echo "已删除共享工作区内容：$p"
-                else
-                    echo "未能删除共享工作区内容：$p" >&2
-                    return 1
-                fi
+            */"${APP_NAME}"|*/"${APP_NAME}"/workspace)
+                [ -d "$p" ] && shares+=("$p")
                 ;;
         esac
+    done
+    [ "${#shares[@]}" -gt 0 ] || return 0
+
+    for d in "${shares[@]}"; do
+        keep_entries=()
+        for q in "${shares[@]}"; do
+            [ "$q" = "$d" ] && continue
+            case "$q" in
+                "$d"/*)
+                    rel="${q#"$d"/}"
+                    child="${rel%%/*}"
+                    keep_entries+=("${d}/${child}")
+                    ;;
+            esac
+        done
+        if [ "${#keep_entries[@]}" -eq 0 ]; then
+            if delete_contents "$d"; then
+                echo "已删除共享工作区内容：$d"
+            else
+                echo "未能删除共享工作区内容：$d" >&2
+                return 1
+            fi
+        else
+            if delete_contents_except "$d" "${keep_entries[@]}"; then
+                echo "已删除共享工作区内容：$d（保留嵌套共享目录）"
+            else
+                echo "未能删除共享工作区内容：$d" >&2
+                return 1
+            fi
+        fi
     done
     return 0
 }
 
-if [ "${wizard_data_action:-keep}" = "delete" ]; then
-    rc=0
-    for d in "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}"; do
-        [ -n "$d" ] || continue
-        [ -d "$d" ] || continue
-        if delete_app_dir "$d"; then
-            echo "已删除应用数据：$d"
-        else
-            echo "未能完全删除应用数据：$d" >&2
-            rc=1
+case "${wizard_data_action:-keep}" in
+    delete)
+        rc=0
+        for d in "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}"; do
+            [ -n "$d" ] || continue
+            [ -d "$d" ] || continue
+            if delete_app_dir "$d"; then
+                echo "已删除应用数据：$d"
+            else
+                echo "未能完全删除应用数据：$d" >&2
+                rc=1
+            fi
+        done
+        delete_shared_workspaces || rc=1
+        if [ "$rc" -ne 0 ]; then
+            echo "警告：部分应用数据未能删除，请检查目录权限。" >&2
+            [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "部分应用数据未能删除，请检查应用数据目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
         fi
-    done
-    delete_shared_workspaces || rc=1
-    if [ "$rc" -ne 0 ]; then
-        echo "警告：部分应用数据未能删除，请检查目录权限。" >&2
-        [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "部分应用数据未能删除，请检查应用数据目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
-    fi
-else
-    echo "保留应用数据，重装后可恢复。"
-fi
+        ;;
+    delete_keep_login)
+        rc=0
+        for d in "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}"; do
+            [ -n "$d" ] || continue
+            [ -d "$d" ] || continue
+            if delete_app_dir_keep_login "$d"; then
+                echo "已删除应用数据（保留登录信息）：$d"
+            else
+                echo "未能完全删除应用数据或恢复登录信息：$d" >&2
+                rc=1
+            fi
+        done
+        delete_shared_workspaces || rc=1
+        if [ "$rc" -ne 0 ]; then
+            echo "警告：部分应用数据未能删除或登录信息未能恢复，请检查目录权限。" >&2
+            [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "部分应用数据未能删除或登录信息未能恢复，请检查应用数据目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+        else
+            echo "已删除应用数据，仅保留登录信息，重装后无需重新登录。"
+        fi
+        ;;
+    *)
+        echo "保留应用数据，重装后可恢复。"
+        ;;
+esac
 exit 0

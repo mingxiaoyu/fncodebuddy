@@ -186,6 +186,9 @@ jobs:
       - name: 卸载数据保留/删除测试
         run: bash scripts/test-uninstall.sh
 
+      - name: 向导设置（npm 镜像源）测试
+        run: bash scripts/test-settings.sh
+
       - name: 上传 artifact
         uses: actions/upload-artifact@v7
         with:
