@@ -168,18 +168,18 @@ function isAdmin(req) {
 // 浏览器带 Origin 时必须与请求的 Host 同源，防跨站请求借用 NAS 登录态（CSRF / 跨站 WebSocket）。
 // 注意：fnOS 统一网关转发时会丢掉 Host 的端口（例如 Host=192.168.3.184，Origin=http://192.168.3.184:5666），
 // 也会丢弃 Sec-Fetch-*；因此 Host 无端口时只按主机名比对（写接口另有 X-CodeBuddy-Request 自定义头防跨站）。
-// 经 FN Connect（xxx.fnos.net）访问时，网关转发给应用的 Host 固定为 localhost，而浏览器 Origin 是外网域名；
-// 此时改用浏览器不可伪造的 Sec-Fetch-Site 判断同源（cross-site / same-site 仍拒绝）。
-// 注意：Chrome 的 WebSocket 握手不发送 Sec-Fetch-*（只有 Origin），
-// 因此 WS 升级在 Host 为回环时额外放行 https 的 fnos.net 来源或 CB_ALLOWED_ORIGINS 配置的来源。
-function isLoopbackHost(host) {
-  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
-}
-
+// 经 FN Connect（xxx.fnos.net）访问时，网关转发给应用的 Host 固定为 localhost，而浏览器 Origin 是外网域名。
+// 经飞牛 App 内置 WebView/反代访问时，页面 Origin 是浏览器实际地址（如 https://<fnid>.app.5ddd.com:<port>），
+// 而网关会把 Host 改写为局域网 IP 或 localhost；Host 与 Origin 天然不一致。
+// 此时优先用浏览器不可伪造的 Sec-Fetch-Site 判断：same-origin 放行，cross-site / same-site 一律拒绝；
+// 显式配置的 CB_ALLOWED_ORIGINS 也放行。
+// 注意：Chrome 的 WebSocket 握手可能不发送 Sec-Fetch-*（只有 Origin），
+// 因此 WS 升级额外放行 https 的 fnOS 官方域名（fnos.net / 5ddd.com）或 CB_ALLOWED_ORIGINS 配置的来源。
 function isFnConnectOrigin(o) {
   if (o.protocol !== 'https:') return false;
   const h = o.hostname.toLowerCase();
-  return h === 'fnos.net' || h.endsWith('.fnos.net');
+  return h === 'fnos.net' || h.endsWith('.fnos.net')
+    || h === '5ddd.com' || h.endsWith('.5ddd.com');
 }
 
 function sameOrigin(req) {
@@ -191,15 +191,20 @@ function sameOrigin(req) {
   } catch {
     return false;
   }
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  // 浏览器明确声明跨站/同站不同源的请求一律拒绝，优先级高于 Host/Origin 比对。
+  if (site === 'cross-site' || site === 'same-site') return false;
+  // 浏览器声明同源时，Host 可能已被网关/反代改写成回环或局域网地址，不再比较 Host/端口。
+  if (site === 'same-origin') return true;
   const rawHost = req.headers.host || '';
   try {
     const h = new URL(`http://${rawHost}`);
     const host = h.hostname.toLowerCase();
     if (host !== o.hostname.toLowerCase()) {
-      if (!isLoopbackHost(host)) return false;
-      if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'same-origin') return true;
+      // 网关/App 代理改写了 Host，但浏览器 Origin 是页面实际地址（飞牛 App 套壳、自定义域名反代等）。
+      if (cfg.allowedOrigins.has(o.origin.toLowerCase())) return true;
       if (String(req.headers.upgrade || '').toLowerCase() === 'websocket') {
-        return isFnConnectOrigin(o) || cfg.allowedOrigins.has(o.origin.toLowerCase());
+        return isFnConnectOrigin(o);
       }
       return false;
     }
@@ -256,7 +261,7 @@ const server = http.createServer((req, res) => {
     return deny(res, 403, 'CodeBuddy 仅管理员可用');
   }
   if (!sameOrigin(req)) {
-    log(`deny 403 origin method=${req.method} url=${req.url} host=${req.headers.host || ''} origin=${req.headers.origin || ''}`);
+    log(`deny 403 origin method=${req.method} url=${req.url} host=${req.headers.host || ''} origin=${req.headers.origin || ''} sec-fetch-site=${req.headers['sec-fetch-site'] || ''}`);
     return deny(res, 403, 'cross-origin request rejected');
   }
   if (!upstreamReady && !child && !cfg.noSpawn) return deny(res, 503, 'CodeBuddy 正在重启，请稍后刷新');

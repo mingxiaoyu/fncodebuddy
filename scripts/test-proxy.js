@@ -170,7 +170,22 @@ function cleanup() {
   if (assetMatch) {
     r = await req(assetMatch[1], { ...admin, host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'same-origin' });
     check('FN Connect 加载静态资源 -> 200', r.status === 200, `got ${r.status} ${assetMatch[1]}`);
+    r = await req(assetMatch[1], { ...admin, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191', 'sec-fetch-site': 'same-origin' });
+    check('飞牛 App 套壳加载静态资源 -> 200', r.status === 200, `got ${r.status} ${assetMatch[1]}`);
   }
+
+  // 飞牛 App 套壳：页面 Origin 是 App 外壳域名，网关把 Host 改写成局域网 IP（端口也可能被去掉）
+  const appShell = { ...apiHdr, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191' };
+  r = await req('/app/codebuddy/api/v1/jobs', { ...appShell, 'sec-fetch-site': 'same-origin' });
+  check('飞牛 App 套壳 Host=局域网 IP + 同源 Origin + Sec-Fetch-Site=same-origin -> 200', r.status === 200, `got ${r.status}`);
+  r = await req('/app/codebuddy/api/v1/jobs', { ...appShell, 'sec-fetch-site': 'cross-site' });
+  check('飞牛 App 套壳跨站 Sec-Fetch-Site -> 403', r.status === 403, `got ${r.status}`);
+  r = await req('/app/codebuddy/api/v1/jobs', appShell);
+  check('飞牛 App 套壳无 Sec-Fetch-Site 且 Host 不一致 -> 403', r.status === 403, `got ${r.status}`);
+  r = await req('/app/codebuddy/api/v1/jobs', { ...appShell, host: 'nas.local', origin: 'https://cb.example' });
+  check('CB_ALLOWED_ORIGINS 普通请求 -> 200', r.status === 200, `got ${r.status}`);
+  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local', origin: 'http://nas.local:9999', 'sec-fetch-site': 'same-site' });
+  check('Host 无端口时同站不同源 Sec-Fetch-Site=same-site -> 403', r.status === 403, `got ${r.status}`);
 
   // WebSocket（终端 PTY）：经代理转发；Chrome 的 WS 握手不带 Sec-Fetch-Site，FN Connect 下需按 Origin 放行
   const ptyHdr = { ...apiHdr, 'content-type': 'application/json' };
@@ -185,6 +200,18 @@ function cleanup() {
 
     status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://demo.fnos.net' });
     check('FN Connect WebSocket（Host=localhost、无 Sec-Fetch-Site）-> 101', status === 101, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://newblue.5ddd.com' });
+    check('5ddd.com WebSocket（Host=localhost、无 Sec-Fetch-Site）-> 101', status === 101, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191', 'sec-fetch-site': 'same-origin' });
+    check('飞牛 App 套壳 WebSocket（Host=局域网 IP + Sec-Fetch-Site=same-origin）-> 101', status === 101, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191' });
+    check('飞牛 App 套壳 WebSocket（Host=局域网 IP、无 Sec-Fetch-Site、官方域名 Origin）-> 101', status === 101, `got ${status}`);
+
+    status = await wsUpgrade(wsPath, { ...admin, host: '192.168.3.184', origin: 'https://evil.example' });
+    check('局域网 Host 跨站 WebSocket -> 403', status === 403, `got ${status}`);
 
     status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://cb.example' });
     check('CB_ALLOWED_ORIGINS WebSocket -> 101', status === 101, `got ${status}`);
