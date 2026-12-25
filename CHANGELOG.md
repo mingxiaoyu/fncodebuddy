@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.191.9-2
+
+- 安装与应用设置向导新增 npm 镜像源选择，默认腾讯云镜像（`https://mirrors.cloud.tencent.com/npm/`），可选阿里云 npmmirror、华为云、npm 官方源；写入应用私有 `home/.npmrc` 并注入 `npm_config_registry`，供 MCP / `npx` 等使用。
+- 卸载向导在"删除数据"时支持选择保留登录信息（仅保留账号登录凭据，删除会话历史、应用设置、日志与工作区文件），并保留"删除全部数据"选项。
+- 共享目录同时声明 `codebuddy` 根目录与 `codebuddy/workspace`：工作区恢复为 `codebuddy/workspace`，应用同时拥有 `codebuddy` 根目录权限；路径解析与卸载清理兼容两种共享路径。
+- 补充向导设置与卸载保留登录信息的自动化测试。
+
 ## 2.191.9-1
 
 - 自动同步上游 `@tencent-ai/codebuddy-code` 至 2.191.9。
