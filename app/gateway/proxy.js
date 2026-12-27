@@ -298,7 +298,9 @@ server.on('upgrade', (req, socket, head) => {
   if (!isAdmin(req)) return reject(403, 'Forbidden', 'non-admin');
   if (!sameOrigin(req)) return reject(403, 'Forbidden', 'origin');
   const up = net.connect(cfg.port, '127.0.0.1');
+  let tunneled = false;
   up.on('connect', () => {
+    tunneled = true;
     const h = upstreamHeaders(req, true);
     let raw = `${req.method} ${upstreamUpgradePath(req.url)} HTTP/1.1\r\n`;
     for (const [k, v] of Object.entries(h)) raw += `${k}: ${Array.isArray(v) ? v.join(', ') : v}\r\n`;
@@ -307,7 +309,10 @@ server.on('upgrade', (req, socket, head) => {
     up.pipe(socket);
     socket.pipe(up);
   });
-  up.on('error', () => reject(502, 'Bad Gateway'));
+  up.on('error', () => {
+    if (tunneled) socket.destroy();
+    else reject(502, 'Bad Gateway');
+  });
   socket.on('error', () => up.destroy());
   socket.on('close', () => up.destroy());
   up.on('close', () => socket.destroy());
@@ -340,7 +345,7 @@ function listen() {
 // - forceTimer 是最终兜底：即使收尾迟迟未完成也强制退出，
 //   避免被上层 `cmd/main stop` 超时 SIGKILL 后把子进程遗留成孤儿。
 function shutdown(code) {
-  if (stopping && code === undefined) return;
+  if (stopping) return;
   stopping = true;
   const sock = cfg.sock;
   const finish = () => {
