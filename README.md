@@ -1,9 +1,15 @@
 # CodeBuddy Code for 飞牛 fnOS
 
+简体中文 | [English](README.en.md)
+
 把腾讯 [CodeBuddy Code](https://cnb.cool/codebuddy/codebuddy-code)（`@tencent-ai/codebuddy-code`）封装成飞牛 fnOS 原生应用（`.fpk`）。
 应用内置官方 Web UI（对话、编辑器、终端），在 NAS 上常驻运行：**关闭网页后任务继续执行，再次打开可查看进度与结果。**
 
 > 非官方第三方封装，与腾讯无隶属关系。CodeBuddy Code 版权归腾讯所有。
+
+## 截图
+
+![飞牛 fnOS 上的 CodeBuddy Code 真机界面](docs/images/codebuddy-code-ui.png)
 
 ## 特性
 
@@ -66,6 +72,8 @@ MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；设置写入应
 Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理员使用，不要把 NAS 直接暴露到公网。
 访问链路：浏览器 → 飞牛网关（校验登录）→ `app.sock` → 代理（校验管理员头、同源校验、注入随机内部密码）→ `127.0.0.1` 上的 CodeBuddy（密码鉴权）。
 
+漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，不要提交公开 Issue。
+
 ## 构建
 
 ### 版本号
@@ -114,3 +122,9 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 - 内置 Node 不含 npm/npx。需要 MCP（`npx`）时，请在应用中心另装"Node.js"运行时应用，本应用会自动把它加入进程内 `PATH`（并在数据目录 `bin/` 建私有 `node`/`npm`/`npx` shim），无需修改 fnOS 全局配置。
 - 飞牛统一网关对长连接的空闲超时、iframe 内的登录流程需在设备上实测，见 `TROUBLESHOOTING.md`。
+
+## 许可证
+
+本仓库的打包脚本与原创集成代码采用 [Apache License 2.0](LICENSE)，版权归 fncodebuddy contributors 所有，另见 [NOTICE](NOTICE)。
+
+随包内置的 CodeBuddy Code（`@tencent-ai/codebuddy-code`）版权归腾讯所有，按其自身许可条款分发，不在本仓库许可范围内。

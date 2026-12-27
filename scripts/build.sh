@@ -57,6 +57,7 @@ mkdir -p "$STAGE/app/node/bin" "$STAGE/app/codebuddy" "$CACHE" "$DIST"
 # --- 1. 暂存静态文件（只放 fnpack 需要的内容，避免把 build/ 等带进包）---
 cp "$ROOT/manifest" "$ROOT/ICON.PNG" "$ROOT/ICON_256.PNG" "$STAGE/"
 [ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$STAGE/"
+[ -f "$ROOT/NOTICE" ] && cp "$ROOT/NOTICE" "$STAGE/"
 cp -R "$ROOT/config" "$ROOT/wizard" "$ROOT/cmd" "$STAGE/"
 cp -R "$ROOT/app/ui" "$ROOT/app/gateway" "$STAGE/app/"
 bash "$ROOT/scripts/sync-version.sh" "$VERSION" "$STAGE/manifest" "$PLATFORM"

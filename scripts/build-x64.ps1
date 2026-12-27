@@ -197,7 +197,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'app\codebuddy') | O
 New-Item -ItemType Directory -Force -Path $Cache | Out-Null
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 
-foreach ($name in @('manifest', 'ICON.PNG', 'ICON_256.PNG', 'LICENSE')) {
+foreach ($name in @('manifest', 'ICON.PNG', 'ICON_256.PNG', 'LICENSE', 'NOTICE')) {
     $src = Join-Path $Root $name
     if (Test-Path -LiteralPath $src -PathType Leaf) {
         Copy-Item -LiteralPath $src -Destination $Stage
