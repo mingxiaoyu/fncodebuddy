@@ -1,0 +1,113 @@
+name: 问题反馈
+description: 安装、升级、运行或界面异常
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索现有 Issue，并阅读 `TROUBLESHOOTING.md`。
+        请勿粘贴登录凭据、Cookie、私钥、完整配置或包含敏感信息的日志；日志请先脱敏。
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么？是否影响正常使用？
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 按顺序写明操作，便于定位。
+      placeholder: |
+        1. 安装/升级...
+        2. 打开...
+        3. 点击...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      description: 你原本期望发生什么？
+  - type: input
+    id: app-version
+    attributes:
+      label: 应用版本
+      description: 包版本，例如 `2.191.6-1`（见 Release tag，或仓库的 `VERSION` / `REVISION`）
+      placeholder: "2.191.6-1"
+    validations:
+      required: true
+  - type: dropdown
+    id: install-type
+    attributes:
+      label: 场景
+      options:
+        - 全新安装
+        - 升级安装
+        - 卸载
+        - 日常使用
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: fnos-version
+    attributes:
+      label: fnOS 版本
+      placeholder: "例如 1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: 设备架构
+      options:
+        - x86
+        - ARM64
+        - 不确定
+    validations:
+      required: true
+  - type: dropdown
+    id: permission-mode
+    attributes:
+      label: 权限模式
+      options:
+        - auto（默认）
+        - default
+        - acceptEdits
+        - bypassPermissions
+        - 不确定
+        - 与本题无关
+  - type: dropdown
+    id: npm-mirror
+    attributes:
+      label: npm 镜像源
+      options:
+        - 腾讯云（默认）
+        - 阿里云 npmmirror
+        - 华为云
+        - npm 官方
+        - 不确定
+        - 与本题无关
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或截图
+      description: 可附应用数据目录下 `codebuddy-fnos.log` 的相关片段。请先移除账号、Token、Cookie、路径中的隐私信息。
+      render: text
+  - type: textarea
+    id: additional
+    attributes:
+      label: 补充信息
+      description: 其它环境、网络、MCP、已安装的 Node.js 运行时应用等信息。
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索现有 Issue 和 `TROUBLESHOOTING.md`，未找到相同问题
+          required: true
+        - label: 我已对日志、截图中的敏感信息脱敏
+          required: true
