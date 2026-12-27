@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.192.0-2
+
+- 修复网关重复关闭信号处理，避免向已升级的 WebSocket 隧道写入 HTTP 502 响应
+- 采用 Apache-2.0 许可证，补充 SECURITY 说明、英文 README 与界面截图
+- 新增 Issue 与 Pull Request 模板
+
 ## 2.192.0-1
 
 - 自动同步上游 `@tencent-ai/codebuddy-code` 至 2.192.0。
