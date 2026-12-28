@@ -137,27 +137,18 @@ cb_apply_npm_registry() {
     export CB_NPM_REGISTRY="${reg}"
 }
 
-# 工作区：优先取 data-share 声明的 codebuddy/workspace，其次由 codebuddy 共享根目录推导 workspace，
-# 再其次 /var/apps/<app>/share/workspace，最后数据目录下的 workspace
+# 工作区：取 data-share 声明的 codebuddy/workspace，
+# 否则 /var/apps/<app>/share/workspace，最后数据目录下的 workspace
 cb_resolve_workspace() {
-    local p="" root="" IFS=':'
+    local p="" IFS=':'
     for p in ${TRIM_DATA_SHARE_PATHS:-}; do
         p="${p%/}"
         case "${p}" in
             */"${APP_NAME}"/workspace)
                 [ -d "${p}" ] && { WORKSPACE="${p}"; export WORKSPACE; return 0; }
                 ;;
-            */"${APP_NAME}")
-                [ -d "${p}" ] && [ -z "${root}" ] && root="${p}"
-                ;;
         esac
     done
-    if [ -n "${root}" ]; then
-        WORKSPACE="${root}/workspace"
-        mkdir -p "${WORKSPACE}" 2>/dev/null
-        export WORKSPACE
-        return 0
-    fi
     if [ -d "/var/apps/${APP_NAME}/share/workspace" ]; then
         WORKSPACE="/var/apps/${APP_NAME}/share/workspace"
     else

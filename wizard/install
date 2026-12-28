@@ -10,7 +10,7 @@
         "type": "checkbox",
         "field": "wizard_agree_risk",
         "label": "风险确认",
-        "tip": "应用以独立低权限用户 codebuddy 运行，仅管理员可见入口，仅通过飞牛统一网关访问，不监听局域网端口。工作区位于共享目录 codebuddy/workspace（应用也拥有 codebuddy 根目录权限）；如需访问其他目录，请在应用设置中授权。请勿把该应用通过任何方式直接暴露到公网。",
+        "tip": "应用以独立低权限用户 codebuddy 运行，仅管理员可见入口，仅通过飞牛统一网关访问，不监听局域网端口。工作区位于共享目录 codebuddy/workspace；如需访问其他目录，请在应用设置中授权。请勿把该应用通过任何方式直接暴露到公网。",
         "options": [
           { "label": "我已知悉：Agent 可在 NAS 上执行命令，我会自行评估风险并妥善保管账号凭据", "value": "risk" }
         ],
