@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.192.0-3
+
+- 应用更名为 WorkBuddy Code CLI（原 CodeBuddy Code），同步更新界面标题、安装向导与文档
+- 刷新应用中心描述，维护者改为 Tencent
+- 共享目录仅声明 `codebuddy` 根目录，默认工作区仍位于 `codebuddy/workspace`；卸载清理逻辑同步适配
+- CI 调整为推送 `main` 或手动触发仅构建并上传 artifact，仅推送 `v*` tag 时发布 Release；构建前校验开发者证书
+
 ## 2.192.0-2
 
 - 修复网关重复关闭信号处理，避免向已升级的 WebSocket 隧道写入 HTTP 502 响应
