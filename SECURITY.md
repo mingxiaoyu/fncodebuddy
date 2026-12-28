@@ -26,7 +26,7 @@
 
 以下问题不属于本仓库范围，请直接反馈给上游：
 
-- CodeBuddy Code 本体（`@tencent-ai/codebuddy-code`）及官方 Web UI 的漏洞，请通过腾讯官方渠道反馈；
+- WorkBuddy Code CLI（原 CodeBuddy Code，`@tencent-ai/codebuddy-code`）本体及官方 Web UI 的漏洞，请通过腾讯官方渠道反馈；
 - 飞牛 fnOS 系统、统一网关或应用中心的漏洞，请反馈给飞牛官方。
 
 ## 安全模型与使用注意

@@ -13,7 +13,7 @@
 | npm / `npx` 安装依赖很慢或超时 | 在"应用设置"中切换 npm 镜像源（默认腾讯云）；设置写入应用数据目录的 `home/.npmrc` 并注入 `npm_config_registry`，修改后重启服务生效 |
 | 关闭网页后任务停了 | 权限模式为 `default` 时会等待批准；改为 `auto`，或用 Agent View 派发后台任务 |
 | 长时间不操作后页面断线 | 网关空闲超时所致；刷新页面，会回放历史并继续尾随 |
-| Agent 里报 `/bin/sh: ... node: not found` | 原因通常有两层：① CodeBuddy 沙箱（auto 模式默认开启）把 `PATH` 固定为 `/usr/bin:/bin:/usr/sbin:/sbin`，看不到应用内置 node；② CodeBuddy shell 快照/登录 rc 会重置 `PATH`。代理已默认在 `--settings` 中设 `sandbox.enabled=false`，并在子进程中注入 `CODEBUDDY_NODE_BIN`、`PATH` 及 `CODEBUDDY_SHELL_PREPEND_PATH`（指向内置 node 目录与私有 shim；快照加载后再前置到 shell PATH）。重新打包安装即可。需保留沙箱可设 `CB_SANDBOX=1`（此时需自行让 `node` 出现在沙箱 PATH 中） |
+| Agent 里报 `/bin/sh: ... node: not found` | 原因通常有两层：① WorkBuddy Code CLI 沙箱（auto 模式默认开启）把 `PATH` 固定为 `/usr/bin:/bin:/usr/sbin:/sbin`，看不到应用内置 node；② WorkBuddy Code CLI shell 快照/登录 rc 会重置 `PATH`。代理已默认在 `--settings` 中设 `sandbox.enabled=false`，并在子进程中注入 `CODEBUDDY_NODE_BIN`、`PATH` 及 `CODEBUDDY_SHELL_PREPEND_PATH`（指向内置 node 目录与私有 shim；快照加载后再前置到 shell PATH）。重新打包安装即可。需保留沙箱可设 `CB_SANDBOX=1`（此时需自行让 `node` 出现在沙箱 PATH 中） |
 
 ## 手工检查（SSH）
 

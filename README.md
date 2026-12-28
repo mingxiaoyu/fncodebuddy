@@ -1,19 +1,19 @@
-# CodeBuddy Code for 飞牛 fnOS
+# WorkBuddy Code CLI for 飞牛 fnOS
 
 简体中文 | [English](README.en.md)
 
-把腾讯 [CodeBuddy Code](https://cnb.cool/codebuddy/codebuddy-code)（`@tencent-ai/codebuddy-code`）封装成飞牛 fnOS 原生应用（`.fpk`）。
+把腾讯 [WorkBuddy Code CLI](https://cnb.cool/codebuddy/codebuddy-code)（原 CodeBuddy Code，`@tencent-ai/codebuddy-code`）封装成飞牛 fnOS 原生应用（`.fpk`）。
 应用内置官方 Web UI（对话、编辑器、终端），在 NAS 上常驻运行：**关闭网页后任务继续执行，再次打开可查看进度与结果。**
 
-> 非官方第三方封装，与腾讯无隶属关系。CodeBuddy Code 版权归腾讯所有。
+> 非官方第三方封装，与腾讯无隶属关系。WorkBuddy Code CLI（原 CodeBuddy Code）版权归腾讯所有。
 
 ## 截图
 
-![飞牛 fnOS 上的 CodeBuddy Code 真机界面](docs/images/codebuddy-code-ui.png)
+![飞牛 fnOS 上的 WorkBuddy Code CLI 真机界面](docs/images/codebuddy-code-ui.png)
 
 ## 特性
 
-- 原生 fpk：内置 Node 22 与 CodeBuddy，不依赖 Docker，安装即用（支持 x86 与 ARM64）。
+- 原生 fpk：内置 Node 22 与 WorkBuddy Code CLI，不依赖 Docker，安装即用（支持 x86 与 ARM64）。
 - 仅通过飞牛**统一网关**访问（`/app/codebuddy`），复用 NAS 登录态；不监听局域网端口。
 - 入口仅**管理员**可见，应用以专用低权限用户 `codebuddy` 运行。
 - 崩溃自愈：子进程异常退出后自动重启，历史会话保留。
@@ -23,7 +23,7 @@
 
 1. 到 [Releases](../../releases) 下载对应架构的包：x86 选 `codebuddy-<版本>-x86.fpk`，ARM64 选 `codebuddy-<版本>-arm.fpk`。
 2. 飞牛应用中心 → 手动安装 → 选择 fpk，阅读并确认风险，选择"工具权限模式"、会话保留天数与 npm 镜像源（默认腾讯云镜像）。
-3. 桌面出现 **CodeBuddy Code** 图标，打开后在界面内登录 CodeBuddy 账号。
+3. 桌面出现 **WorkBuddy Code CLI** 图标，打开后在界面内登录 CodeBuddy 账号。
 
 > 无签名的调试包只能在你自己的设备上手动安装，不能提交应用中心上架。
 
@@ -127,4 +127,4 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 本仓库的打包脚本与原创集成代码采用 [Apache License 2.0](LICENSE)，版权归 fncodebuddy contributors 所有，另见 [NOTICE](NOTICE)。
 
-随包内置的 CodeBuddy Code（`@tencent-ai/codebuddy-code`）版权归腾讯所有，按其自身许可条款分发，不在本仓库许可范围内。
+随包内置的 WorkBuddy Code CLI（原 CodeBuddy Code，`@tencent-ai/codebuddy-code`）版权归腾讯所有，按其自身许可条款分发，不在本仓库许可范围内。

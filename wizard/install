@@ -4,7 +4,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "本应用是非官方的第三方飞牛封装，CodeBuddy Code 版权归腾讯所有。应用内的 Agent 可以在 NAS 上读写文件并执行命令（Web 终端等同于 NAS 上的 shell）。"
+        "helpText": "本应用是非官方的第三方飞牛封装，WorkBuddy Code CLI（原 CodeBuddy Code）版权归腾讯所有。应用内的 Agent 可以在 NAS 上读写文件并执行命令（Web 终端等同于 NAS 上的 shell）。"
       },
       {
         "type": "checkbox",

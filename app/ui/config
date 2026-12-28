@@ -1,7 +1,7 @@
 {
   ".url": {
     "codebuddy.Application": {
-      "title": "CodeBuddy Code",
+      "title": "WorkBuddy Code CLI",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",

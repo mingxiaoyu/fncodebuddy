@@ -1,11 +1,11 @@
-CodeBuddy Code for fnOS
+WorkBuddy Code CLI for fnOS
 Copyright 2026 fncodebuddy contributors
 
 This repository is an unofficial third-party packaging project and is not
 affiliated with Tencent.
 
 The Apache License, Version 2.0 in LICENSE covers only the packaging scripts
-and original integration code in this repository. The bundled CodeBuddy Code
-(@tencent-ai/codebuddy-code) is the property of Tencent and is distributed
+and original integration code in this repository. The bundled WorkBuddy Code CLI
+(formerly CodeBuddy Code; @tencent-ai/codebuddy-code) is the property of Tencent and is distributed
 under its own license terms; it is fetched from npm during the build and is
 not relicensed by this repository.

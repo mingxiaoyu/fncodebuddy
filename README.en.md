@@ -1,19 +1,19 @@
-# CodeBuddy Code for fnOS
+# WorkBuddy Code CLI for fnOS
 
 English | [简体中文](README.md)
 
-Package Tencent's [CodeBuddy Code](https://cnb.cool/codebuddy/codebuddy-code) (`@tencent-ai/codebuddy-code`) as a native fnOS app (`.fpk`).
+Package Tencent's [WorkBuddy Code CLI](https://cnb.cool/codebuddy/codebuddy-code) (formerly CodeBuddy Code; `@tencent-ai/codebuddy-code`) as a native fnOS app (`.fpk`).
 It bundles the official Web UI (chat, editor, terminal) and runs persistently on your NAS: **tasks keep running after you close the browser, and you can reopen the page to check progress and results.**
 
-> Unofficial third-party package, not affiliated with Tencent. CodeBuddy Code is copyrighted by Tencent.
+> Unofficial third-party package, not affiliated with Tencent. WorkBuddy Code CLI (formerly CodeBuddy Code) is copyrighted by Tencent.
 
 ## Screenshot
 
-![CodeBuddy Code UI running on fnOS](docs/images/codebuddy-code-ui.png)
+![WorkBuddy Code CLI UI running on fnOS](docs/images/codebuddy-code-ui.png)
 
 ## Features
 
-- Native fpk: bundles Node 22 and CodeBuddy, no Docker required, ready right after installation (x86 and ARM64).
+- Native fpk: bundles Node 22 and WorkBuddy Code CLI, no Docker required, ready right after installation (x86 and ARM64).
 - Accessible only through the fnOS **unified gateway** (`/app/codebuddy`), reusing the NAS login session; does not listen on LAN ports.
 - Entry is visible only to **administrators**; the app runs as a dedicated low-privilege user `codebuddy`.
 - Crash recovery: child processes restart automatically after unexpected exit, and conversation history is preserved.
@@ -23,7 +23,7 @@ It bundles the official Web UI (chat, editor, terminal) and runs persistently on
 
 1. Download the package for your architecture from [Releases](../../releases): x86 uses `codebuddy-<version>-x86.fpk`, ARM64 uses `codebuddy-<version>-arm.fpk`.
 2. fnOS App Center → Manual Install → choose the fpk, read and accept the risk notice, then select the tool permission mode, session retention days, and npm registry (default: Tencent Cloud mirror).
-3. A **CodeBuddy Code** icon appears on the desktop. Open it and sign in to your CodeBuddy account in the UI.
+3. A **WorkBuddy Code CLI** icon appears on the desktop. Open it and sign in to your CodeBuddy account in the UI.
 
 > Unsigned debug packages can only be manually installed on your own device and cannot be submitted to the App Center.
 
@@ -127,4 +127,4 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 The packaging scripts and original integration code in this repository are licensed under the [Apache License 2.0](LICENSE), copyright fncodebuddy contributors; see also [NOTICE](NOTICE).
 
-The bundled CodeBuddy Code (`@tencent-ai/codebuddy-code`) is the property of Tencent and is distributed under its own license terms; it is not covered by this repository's license.
+The bundled WorkBuddy Code CLI (formerly CodeBuddy Code; `@tencent-ai/codebuddy-code`) is the property of Tencent and is distributed under its own license terms; it is not covered by this repository's license.
