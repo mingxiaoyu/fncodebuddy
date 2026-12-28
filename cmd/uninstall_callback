@@ -8,7 +8,6 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 cb_resolve_paths
 
 # 登录信息可能所在的位置（相对应用数据目录 / HOME）；删除数据时可选择仅保留这些路径。
-# 实测登录凭据位于 <appdata>/codebuddy/home/.local/share/CodeBuddyExtension/Data/Public/auth。
 CB_LOGIN_KEEP_PATHS=(
     "home/.local/share/CodeBuddyExtension/Data/Public/auth"
     "home/.codebuddy/auth"
@@ -114,8 +113,7 @@ delete_app_dir_keep_login() {
 }
 
 delete_shared_workspaces() {
-    local include_parent="${1:-0}"
-    local p q rel child d parent
+    local p q rel child d
     local -a shares=()
     local -a keep_entries=()
     local IFS=':'
@@ -123,17 +121,7 @@ delete_shared_workspaces() {
         [ -n "$p" ] || continue
         p="${p%/}"
         case "$p" in
-            */"${APP_NAME}"/workspace)
-                [ -d "$p" ] || continue
-                shares+=("$p")
-                if [ "$include_parent" = 1 ]; then
-                    parent="${p%/workspace}"
-                    if [ -d "$parent" ] && [ "$(basename -- "$parent")" = "${APP_NAME}" ]; then
-                        shares+=("$parent")
-                    fi
-                fi
-                ;;
-            */"${APP_NAME}")
+            */"${APP_NAME}"|*/"${APP_NAME}"/workspace)
                 [ -d "$p" ] && shares+=("$p")
                 ;;
         esac
@@ -154,16 +142,16 @@ delete_shared_workspaces() {
         done
         if [ "${#keep_entries[@]}" -eq 0 ]; then
             if delete_contents "$d"; then
-                echo "已删除共享目录内容：$d"
+                echo "已删除共享工作区内容：$d"
             else
-                echo "未能删除共享目录内容：$d" >&2
+                echo "未能删除共享工作区内容：$d" >&2
                 return 1
             fi
         else
             if delete_contents_except "$d" "${keep_entries[@]}"; then
-                echo "已删除共享目录内容：$d（保留嵌套共享目录）"
+                echo "已删除共享工作区内容：$d（保留嵌套共享目录）"
             else
-                echo "未能删除共享目录内容：$d" >&2
+                echo "未能删除共享工作区内容：$d" >&2
                 return 1
             fi
         fi
@@ -184,7 +172,7 @@ case "${wizard_data_action:-keep}" in
                 rc=1
             fi
         done
-        delete_shared_workspaces 1 || rc=1
+        delete_shared_workspaces || rc=1
         if [ "$rc" -ne 0 ]; then
             echo "警告：部分应用数据未能删除，请检查目录权限。" >&2
             [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "部分应用数据未能删除，请检查应用数据目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true

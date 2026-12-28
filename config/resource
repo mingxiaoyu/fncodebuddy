@@ -2,6 +2,9 @@
   "data-share": {
     "shares": [
       {
+        "name": "codebuddy"
+      },
+      {
         "name": "codebuddy/workspace"
       }
     ]
