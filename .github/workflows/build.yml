@@ -19,37 +19,6 @@ on:
         description: "本地小版本号（可选，非负整数；上游版本留空且此项留空时读 REVISION 文件）"
         required: false
         default: ""
-      release:
-        description: "是否创建/更新 Release"
-        required: false
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      upstream_version:
-        description: "CodeBuddy 官方 npm 版本"
-        required: true
-        type: string
-      revision:
-        description: "本地小版本号（可选，非负整数）"
-        required: false
-        type: string
-        default: ""
-      checkout_ref:
-        description: "要构建的 commit/ref（留空则用当前触发 ref）"
-        required: false
-        type: string
-        default: ""
-      release:
-        description: "是否创建/更新 Release"
-        required: false
-        type: boolean
-        default: true
-    secrets:
-      FNPACK_KEY_B64:
-        required: false
-      FNPACK_CERT_B64:
-        required: false
 
 permissions:
   contents: write
@@ -64,8 +33,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.checkout_ref || github.sha }}
 
       - name: 确定版本号
         id: ver
@@ -73,15 +40,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.upstream_version }}
           INPUT_REVISION: ${{ inputs.revision }}
-          INPUT_RELEASE: ${{ inputs.release }}
         run: |
           set -euo pipefail
           raw=""
           rev=""
-          if [ "$EVENT_NAME" = "workflow_call" ]; then
-            raw="$INPUT_VERSION"
-            rev="$INPUT_REVISION"
-          elif [ "$EVENT_NAME" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             raw="${GITHUB_REF_NAME#v}"
           elif [ "$EVENT_NAME" = "push" ] || [ -z "$INPUT_VERSION" ]; then
             raw="$(tr -d '[:space:]' < VERSION)"
@@ -111,13 +74,10 @@ jobs:
           fi
           V="${raw}${rev:+-$rev}"
 
+          # 仅 tag 触发发布 Release
           release_tag=""
-          if [ "$EVENT_NAME" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             release_tag="${GITHUB_REF_NAME}"
-          elif [ "$EVENT_NAME" = "push" ]; then
-            release_tag="v${V}"
-          elif [ "$INPUT_RELEASE" = "true" ]; then
-            release_tag="v${V}"
           fi
 
           echo "upstream_version=$raw" >> "$GITHUB_OUTPUT"
@@ -203,10 +163,11 @@ jobs:
           retention-days: 30
 
       - name: 发布 Release
-        if: steps.ver.outputs.release_tag != ''
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.ver.outputs.release_tag }}
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
           files: |
             dist/*.fpk
             dist/SHA256SUMS

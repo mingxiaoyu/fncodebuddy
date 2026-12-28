@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: check-upstream
@@ -34,6 +35,8 @@ jobs:
 
       - name: 检查上游版本并更新
         id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           current="$(tr -d '[:space:]' < VERSION)"
@@ -91,15 +94,7 @@ jobs:
           echo "version=$latest" >> "$GITHUB_OUTPUT"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # 仅 tag 触发发布：用 workflow_dispatch 在 tag ref 上触发 build.yml
+          # （GITHUB_TOKEN 推送的 tag 不会触发 push 事件）
+          gh workflow run build.yml --ref "$tag"
           echo "已同步至 ${pkg_version} 并触发构建"
-
-  build:
-    needs: check
-    if: needs.check.outputs.updated == 'true'
-    uses: ./.github/workflows/build.yml
-    with:
-      upstream_version: ${{ needs.check.outputs.version }}
-      revision: ${{ needs.check.outputs.revision }}
-      checkout_ref: ${{ needs.check.outputs.sha }}
-      release: true
-    secrets: inherit
