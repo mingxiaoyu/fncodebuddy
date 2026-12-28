@@ -164,6 +164,9 @@ jobs:
             echo "$CERT_B64" | base64 -d > "$RUNNER_TEMP/developer.crt"
             echo "key=$RUNNER_TEMP/developer.key" >> "$GITHUB_OUTPUT"
             echo "cert=$RUNNER_TEMP/developer.crt" >> "$GITHUB_OUTPUT"
+            # import 会校验私钥/证书是否匹配、用途和有效期，失败则终止构建
+            fnpack cert import -key "$RUNNER_TEMP/developer.key" -crt "$RUNNER_TEMP/developer.crt"
+            fnpack cert status
             echo "将签名打包"
           else
             echo "::warning::未配置 FNPACK_KEY_B64/FNPACK_CERT_B64，产物为无签名调试包，不可上架"

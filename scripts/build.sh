@@ -9,7 +9,7 @@
 #   REVISION          本地小版本号（可选，非负整数），默认读 REVISION 文件；留空表示没有
 #   NODE_VERSION      内置 Node 版本，默认 22.22.3
 #   FNPACK            fnpack 可执行文件路径，默认从 PATH 找
-#   FNPACK_KEY / FNPACK_CERT  都设置时签名打包，否则 --nosign（仅本地调试，不可上架）
+#   FNPACK_KEY / FNPACK_CERT  都设置时校验证书并签名打包，否则 --nosign（仅本地调试，不可上架）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,6 +49,19 @@ DIST="$ROOT/dist"
 
 command -v "$FNPACK" >/dev/null 2>&1 || [ -x "$FNPACK" ] || { echo "ERROR: 找不到 fnpack（设置 FNPACK=路径）" >&2; exit 1; }
 command -v npm >/dev/null 2>&1 || { echo "ERROR: 需要 npm" >&2; exit 1; }
+
+SIGN=0
+if [ -n "${FNPACK_KEY:-}" ] && [ -n "${FNPACK_CERT:-}" ]; then
+    [ -f "$FNPACK_KEY" ] || { echo "ERROR: 找不到签名私钥：$FNPACK_KEY" >&2; exit 1; }
+    [ -f "$FNPACK_CERT" ] || { echo "ERROR: 找不到签名证书：$FNPACK_CERT" >&2; exit 1; }
+    echo "-- 校验签名证书"
+    # import 会校验私钥/证书是否匹配、用途和有效期，失败则终止构建
+    "$FNPACK" cert import -key "$FNPACK_KEY" -crt "$FNPACK_CERT"
+    CERT_STATUS="$("$FNPACK" cert status)"
+    printf '%s\n' "$CERT_STATUS"
+    [[ "$CERT_STATUS" == *"Developer certificate is ready."* ]] || { echo "ERROR: 开发者证书未就绪" >&2; exit 1; }
+    SIGN=1
+fi
 
 echo "=== CodeBuddy 包版本 ${VERSION}（上游 ${UPSTREAM_VERSION}，${PLATFORM}，node ${NODE_VERSION}）==="
 rm -rf "$STAGE"
@@ -115,8 +128,9 @@ find "$STAGE" -type l -delete 2>/dev/null || true
 # --- 6. fnpack ---
 cd "$STAGE"
 rm -f ./*.fpk
-if [ -n "${FNPACK_KEY:-}" ] && [ -n "${FNPACK_CERT:-}" ]; then
-    "$FNPACK" build --key "$FNPACK_KEY" --cert "$FNPACK_CERT"
+if [ "$SIGN" = 1 ]; then
+    # 使用前面 fnpack cert import 导入并通过校验的证书签名
+    "$FNPACK" build
 else
     echo "WARN: 未提供签名密钥，使用 --nosign（仅限本地调试，不可上架）"
     "$FNPACK" build --nosign
@@ -128,7 +142,7 @@ mv codebuddy.fpk "$DIST/$OUT"
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
         # Windows 版 fnpack 把所有文件写成 0666；仅无签名调试包可以事后修复权限
-        if [ -n "${FNPACK_KEY:-}" ]; then echo "ERROR: 签名包必须在 Linux 下构建（Windows 无法保留可执行位）" >&2; exit 1; fi
+        if [ "$SIGN" = 1 ]; then echo "ERROR: 签名包必须在 Linux 下构建（Windows 无法保留可执行位）" >&2; exit 1; fi
         (cd "$DIST" && node "$ROOT/scripts/fix-fpk-modes.js" "$OUT")
         ;;
 esac
