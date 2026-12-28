@@ -14,7 +14,7 @@
         "options": [
           { "label": "保留全部数据（推荐）- 账号登录信息、会话、设置与日志保留，重装后可恢复", "value": "keep" },
           { "label": "删除数据，但保留登录信息 - 删除会话历史、应用设置、日志与工作区文件，仅保留账号登录信息，重装后无需重新登录", "value": "delete_keep_login" },
-          { "label": "删除全部数据 - 删除应用数据目录中的全部内容（账号凭据、会话历史、设置、日志）及共享目录 codebuddy/workspace 及 codebuddy 根目录内的文件，不可恢复", "value": "delete" }
+          { "label": "删除全部数据 - 删除应用数据目录中的全部内容（账号凭据、会话历史、设置、日志）及共享目录 codebuddy（含默认工作区 codebuddy/workspace）内的文件，不可恢复", "value": "delete" }
         ],
         "rules": [
           { "required": true, "message": "请选择数据处理方式" }

@@ -121,7 +121,14 @@ delete_shared_workspaces() {
         [ -n "$p" ] || continue
         p="${p%/}"
         case "$p" in
-            */"${APP_NAME}"|*/"${APP_NAME}"/workspace)
+            */"${APP_NAME}")
+                if [ -d "$p" ]; then
+                    shares+=("$p")
+                    # 仅声明 codebuddy 根共享目录时，默认工作区 workspace 也按嵌套共享目录保留目录本身。
+                    [ -d "$p/workspace" ] && shares+=("$p/workspace")
+                fi
+                ;;
+            */"${APP_NAME}"/workspace)
                 [ -d "$p" ] && shares+=("$p")
                 ;;
         esac

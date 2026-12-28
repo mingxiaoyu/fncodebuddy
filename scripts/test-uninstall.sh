@@ -12,7 +12,7 @@ HOME_DIR="$TMP/@apphome/codebuddy"
 SHARE="$TMP/@appshare/codebuddy"
 WORKSPACE_SHARE="$SHARE/workspace"
 export TRIM_APPNAME=codebuddy TRIM_PKGVAR="$VAR" TRIM_PKGHOME="$HOME_DIR"
-export TRIM_DATA_SHARE_PATHS="$SHARE:$WORKSPACE_SHARE"
+export TRIM_DATA_SHARE_PATHS="$SHARE"
 
 AUTH_DIR_REL="home/.local/share/CodeBuddyExtension/Data/Public/auth"
 AUTH_HOME_DIR_REL=".local/share/CodeBuddyExtension/Data/Public/auth"

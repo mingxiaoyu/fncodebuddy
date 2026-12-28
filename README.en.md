@@ -58,13 +58,13 @@ Used when MCP / `npx` etc. install dependencies through npm. The setting is writ
 
 ### Directories
 
-- Workspace: shared directory `codebuddy/workspace` (visible in File Manager). The app also declares shared root directory `codebuddy`, so it has access to that root as well.
+- Workspace: default workspace `codebuddy/workspace` under shared directory `codebuddy` (visible in File Manager).
 - Other directories: authorize directories in App Settings, and the app adds them to the agent's accessible scope.
 - Data: `home/.codebuddy` (account, sessions, settings) and `home/.local/share/CodeBuddyExtension/Data/Public/auth` (login credentials) under the app data directory; preserved across upgrades and restarts.
 - Uninstall: the uninstall wizard offers these choices:
   - **Keep all data**: account login info, sessions, settings, and logs are retained and restored after reinstall.
-  - **Delete data but keep login info**: deletes session history, app settings, logs, and files under shared directories `codebuddy/workspace` and `codebuddy` root, keeping only account login credentials so reinstall does not require signing in again.
-  - **Delete all data**: clears the entire app data directory (including login credentials) and deletes files under shared directories `codebuddy/workspace` and `codebuddy` root.
+  - **Delete data but keep login info**: deletes session history, app settings, logs, and files under shared directory `codebuddy` (including default workspace `codebuddy/workspace`), keeping only account login credentials so reinstall does not require signing in again.
+  - **Delete all data**: clears the entire app data directory (including login credentials) and deletes files under shared directory `codebuddy` (including default workspace `codebuddy/workspace`).
 - Logs: `codebuddy-fnos.log` under the app data directory.
 
 ## Security

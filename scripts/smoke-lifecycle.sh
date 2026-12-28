@@ -9,10 +9,10 @@ TMP="$(mktemp -d)"
 trap 'bash "$CMD/main" stop >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; [ -f "$TMP/var/codebuddy-fnos.log" ] && tail -n 40 "$TMP/var/codebuddy-fnos.log" >&2; exit 1; }
 
-mkdir -p "$TMP/var" "$TMP/share/codebuddy/workspace" "$TMP/ext"
+mkdir -p "$TMP/var" "$TMP/share/codebuddy" "$TMP/ext"
 export TRIM_APPNAME=codebuddy TRIM_APPDEST="$APP" TRIM_PKGVAR="$TMP/var"
 export TRIM_TEMP_LOGFILE="$TMP/err.log"
-export TRIM_DATA_SHARE_PATHS="$TMP/share/codebuddy:$TMP/share/codebuddy/workspace" TRIM_DATA_ACCESSIBLE_PATHS="$TMP/ext"
+export TRIM_DATA_SHARE_PATHS="$TMP/share/codebuddy" TRIM_DATA_ACCESSIBLE_PATHS="$TMP/ext"
 export wizard_permission_mode=acceptEdits wizard_retention_days=30
 export wizard_npm_registry=https://registry.npmmirror.com/
 
