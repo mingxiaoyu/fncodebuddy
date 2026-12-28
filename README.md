@@ -84,8 +84,8 @@ Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理
 
 ### GitHub Actions（推荐，官方产物以此为准）
 
-- 推送 `VERSION` 或 `REVISION` 变更到 `main`：自动构建并发布 Release（tag 为 `v<包版本>`）。
-- 打 tag `v<包版本>`（如 `v2.191.6-1`）或手动触发 `workflow_dispatch` 并填写版本。
+- 推送任意变更到 `main`：自动构建并上传 artifact，不发布 Release。
+- 打 tag `v<包版本>`（如 `v2.191.6-1`）：自动构建并发布 Release；在默认分支手动触发 `workflow_dispatch` 并填写版本只构建，不发布 Release。
 - 每天北京时间 02:00（UTC 18:00）自动检查官方 npm 版本：发现更新后自动修改 `VERSION` / `manifest` / `CHANGELOG`（本地小版本重置为 `1`，包版本如 `2.191.7-1`）、提交并打 tag，再触发构建发布。
 - 配置仓库 secrets `FNPACK_KEY_B64`、`FNPACK_CERT_B64`（开发者私钥与证书的 base64）则签名打包；不配置则产出无签名调试包。
 - 流程包含：脚本语法检查 → 构建 → 产物校验 → 代理集成测试（真实 codebuddy）→ 生命周期冒烟测试（真实 `cmd/main`）。

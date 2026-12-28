@@ -84,8 +84,8 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md); do 
 
 ### GitHub Actions (recommended; official artifacts are built here)
 
-- Pushing changes to `VERSION` or `REVISION` on `main` automatically builds and publishes a Release (tag `v<package version>`).
-- Push a tag `v<package version>` (e.g. `v2.191.6-1`), or manually trigger `workflow_dispatch` and fill in the version.
+- Pushing any change to `main` automatically builds and uploads artifacts without publishing a Release.
+- Push a tag `v<package version>` (e.g. `v2.191.6-1`) to build and publish a Release; manually triggering `workflow_dispatch` on the default branch and filling in the version only builds without publishing a Release.
 - Every day at 02:00 Beijing time (UTC 18:00), the official npm version is checked: when an update is found, `VERSION` / `manifest` / `CHANGELOG` are updated automatically (local revision reset to `1`, package version e.g. `2.191.7-1`), committed and tagged, then the build and release are triggered.
 - Configure repository secrets `FNPACK_KEY_B64` and `FNPACK_CERT_B64` (base64 of the developer private key and certificate) to sign the package; otherwise an unsigned debug package is produced.
 - Pipeline includes: script syntax check → build → artifact verification → proxy integration test (real codebuddy) → lifecycle smoke test (real `cmd/main`).
