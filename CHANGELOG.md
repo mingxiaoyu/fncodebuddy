@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.192.0-4
+
+- 修复 daemon 汇总本地 worker 指标时缺少认证导致监控页显示 `异常 / HTTP 401` 的问题
+- 权限模式默认改为 `acceptEdits`，并在安装向导、应用中心描述与文档中提醒 `auto` 模式会触发模型安全评估、额外消耗大量 token
+
 ## 2.192.0-3
 
 - 应用更名为 WorkBuddy Code CLI（原 CodeBuddy Code），同步更新界面标题、安装向导与文档
