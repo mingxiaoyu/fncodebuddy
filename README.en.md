@@ -33,15 +33,15 @@ It bundles the official Web UI (chat, editor, terminal) and runs persistently on
 
 - The agent runs in the service process on the NAS; the browser is only a client, and session records are written to the app data directory in real time.
 - **For long-running tasks, use Agent View / background tasks in the UI**: it provides history replay plus live tailing, so reopening the page shows progress.
-- If you choose the `default` permission mode, operations that need approval pause until you return. Use `auto` for unattended operation.
+- If you choose the `default` or `acceptEdits` permission mode, operations that need approval pause until you return. Use `auto` for unattended operation.
 - Stopping the app in App Center, upgrading, or rebooting the NAS interrupts running tasks; conversation history is preserved and can be resumed in the UI.
 
 ### Permission modes (set during installation or in App Settings; changing restarts the service automatically)
 
 | Mode | Description |
 |---|---|
-| `auto` (default) | Automatically classifies and allows operations; suitable for unattended use |
-| `acceptEdits` | Automatically accepts file edits; other commands still need approval |
+| `acceptEdits` (default) | Automatically accepts file edits; other commands still need approval |
+| `auto` | Automatically classifies and allows operations; suitable for unattended use, but triggers model safety evaluation for tool calls and consumes many extra tokens; use with caution |
 | `default` | Asks every time |
 | `bypassPermissions` | Skips all confirmations; high risk |
 

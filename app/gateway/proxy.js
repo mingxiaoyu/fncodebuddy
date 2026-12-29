@@ -16,7 +16,7 @@ const cfg = {
   bin: need('CB_BIN'),
   pwFile: need('GW_PW_FILE'),
   prefix: process.env.CB_BASE_PATH || '/app/codebuddy',
-  perm: process.env.CB_PERM || 'auto',
+  perm: process.env.CB_PERM || 'acceptEdits',
   retentionDays: Number(process.env.CB_RETENTION_DAYS || 90),
   addDirs: (process.env.CB_ADD_DIRS || '').split(':').filter(Boolean),
   logFile: process.env.CB_LOG || '',

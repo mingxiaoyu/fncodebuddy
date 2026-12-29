@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验向导设置持久化：npm 镜像源默认腾讯云、非法值回退默认、合法值写入 wizard.env/.npmrc。
+# 校验向导设置持久化：权限模式默认 acceptEdits、npm 镜像源默认腾讯云、非法值回退默认、合法值写入 wizard.env/.npmrc。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
@@ -16,6 +16,8 @@ unset wizard_permission_mode wizard_retention_days wizard_npm_registry
 rm -f "$WIZARD_ENV"
 cb_load_settings
 cb_apply_npm_registry
+[ "$CB_PERM" = "acceptEdits" ] || fail "默认权限模式不是 acceptEdits：$CB_PERM"
+grep -qx 'permission_mode=acceptEdits' "$WIZARD_ENV" || fail "wizard.env 未保存默认权限模式"
 [ "$CB_NPM_REGISTRY" = "https://mirrors.cloud.tencent.com/npm/" ] || fail "默认 npm 镜像源不是腾讯云：$CB_NPM_REGISTRY"
 grep -qx 'npm_registry=https://mirrors.cloud.tencent.com/npm/' "$WIZARD_ENV" || fail "wizard.env 未保存默认镜像源"
 grep -qx 'registry=https://mirrors.cloud.tencent.com/npm/' "$TRIM_PKGVAR/home/.npmrc" || fail ".npmrc 未写入默认镜像源"
@@ -34,4 +36,4 @@ wizard_npm_registry=https://evil.example/npm/
 cb_load_settings
 [ "$CB_NPM_REGISTRY" = "https://mirrors.cloud.tencent.com/npm/" ] || fail "非法 npm 镜像源未回退默认：$CB_NPM_REGISTRY"
 
-echo "OK: 向导设置（npm 镜像源默认腾讯云）测试通过"
+echo "OK: 向导设置（权限模式默认 acceptEdits、npm 镜像源默认腾讯云）测试通过"

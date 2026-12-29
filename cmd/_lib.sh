@@ -97,7 +97,7 @@ cb_load_settings() {
     fi
     case "${perm}" in
         auto|acceptEdits|default|bypassPermissions) ;;
-        *) perm="auto" ;;
+        *) perm="acceptEdits" ;;
     esac
     case "${days}" in
         ''|*[!0-9]*) days="90" ;;

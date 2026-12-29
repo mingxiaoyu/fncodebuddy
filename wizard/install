@@ -24,16 +24,20 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "关闭网页后任务会继续在 NAS 上运行，再次打开可查看进度与结果。若选择 default 模式，需要批准的操作会暂停，直到你回来处理。"
+        "helpText": "关闭网页后任务会继续在 NAS 上运行，再次打开可查看进度与结果。若选择 default 或 acceptEdits 模式，需要批准的操作会暂停，直到你回来处理。"
+      },
+      {
+        "type": "tips",
+        "helpText": "注意：auto 权限模式会为工具调用触发模型安全评估调用，额外消耗大量 token，慎用；默认使用 acceptEdits。"
       },
       {
         "type": "select",
         "field": "wizard_permission_mode",
         "label": "工具权限模式（无人值守）",
-        "initValue": "auto",
+        "initValue": "acceptEdits",
         "options": [
-          { "label": "auto：自动分类放行（推荐，关闭网页后任务可继续）", "value": "auto" },
-          { "label": "acceptEdits：自动接受文件编辑，其它命令仍需批准", "value": "acceptEdits" },
+          { "label": "acceptEdits：自动接受文件编辑，其它命令仍需批准（默认）", "value": "acceptEdits" },
+          { "label": "auto：自动分类放行（会触发模型安全评估，额外消耗大量 token，慎用）", "value": "auto" },
           { "label": "default：每次都询问（关闭网页后会暂停等待批准）", "value": "default" },
           { "label": "bypassPermissions：跳过全部确认（高危）", "value": "bypassPermissions" }
         ]

@@ -74,9 +74,9 @@ body:
     attributes:
       label: 权限模式
       options:
-        - auto（默认）
+        - acceptEdits（默认）
+        - auto
         - default
-        - acceptEdits
         - bypassPermissions
         - 不确定
         - 与本题无关
