@@ -379,6 +379,11 @@ try {
     Assert ($null -ne $i18nFile) '找不到 web-ui 的 use-i18n 资源'
     Assert ((Read-Utf8 $i18nFile.FullName).Contains('catch{}return`zh`')) 'Web UI 默认中文补丁未生效'
 
+    foreach ($bundle in @('codebuddy.js', 'codebuddy-headless.js', 'codebuddy-lite-wb.mjs')) {
+        $bundlePath = Join-Path $AppDir "codebuddy\node_modules\@tencent-ai\codebuddy-code\dist\$bundle"
+        Assert ((Read-Utf8 $bundlePath).Contains('process.env.CODEBUDDY_GATEWAY_PASSWORD&&/^http:')) "worker 指标认证补丁未生效：$bundle"
+    }
+
     $elfFiles = @(
         (Join-Path $AppDir 'node\bin\node'),
         (Join-Path $AppDir "codebuddy\node_modules\@lydell\node-pty-linux-$NpmCpu\prebuilds\linux-$NpmCpu\pty.node"),

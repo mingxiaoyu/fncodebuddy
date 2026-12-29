@@ -59,6 +59,13 @@ I18N="$(grep -E '/dist/web-ui/assets/use-i18n-[^/]*\.js$' "$T/app.txt" | head -n
 tar -xzf "$T/app.tgz" -C "$T" "$I18N"
 grep -q 'catch{}return`zh`' "$T/$I18N" || fail "Web UI 默认语言补丁未生效"
 
+echo "-- worker 指标认证补丁"
+for BUNDLE in codebuddy.js codebuddy-headless.js codebuddy-lite-wb.mjs; do
+    BUNDLE_PATH="codebuddy/node_modules/@tencent-ai/codebuddy-code/dist/$BUNDLE"
+    tar -xzf "$T/app.tgz" -C "$T" "$BUNDLE_PATH"
+    grep -Fq 'process.env.CODEBUDDY_GATEWAY_PASSWORD&&/^http:' "$T/$BUNDLE_PATH" || fail "$BUNDLE 的 worker 指标认证补丁未生效"
+done
+
 echo "-- ELF 架构（${PLATFORM}，期望 e_machine=${EXPECT_MACHINE}）"
 PTY="codebuddy/node_modules/@lydell/node-pty-linux-${NPM_CPU}/prebuilds/linux-${NPM_CPU}/pty.node"
 RG="codebuddy/node_modules/@tencent-ai/codebuddy-code/vendor/ripgrep/${NPM_CPU}-linux/rg"

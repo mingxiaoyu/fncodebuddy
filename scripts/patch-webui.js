@@ -1,6 +1,9 @@
 'use strict';
-// 把 CodeBuddy Web UI 的界面语言默认值从"跟随浏览器"改为中文。
-// 用户在设置里手动切换后，选择仍会保存在浏览器 localStorage（codebuddy-locale）并优先生效。
+// 对上游 @tencent-ai/codebuddy-code 做运行期行为补丁：
+// - Web UI 界面语言默认值从"跟随浏览器"改为中文；
+// - 浏览器预览探测使用桌面 Chrome UA；
+// - daemon 汇总 worker 指标时复用同一网关密码，修复监控页 worker 卡片 "HTTP 401"。
+// 用户手动切换语言后，选择仍保存在浏览器 localStorage（codebuddy-locale）并优先生效。
 // 上游代码变化导致匹配不到时直接失败，避免悄悄丢失补丁。
 //
 // 用法：node scripts/patch-webui.js <codebuddy-code 包目录>
@@ -41,4 +44,33 @@ for (const name of ['codebuddy-headless.js', 'codebuddy-lite-wb.mjs', 'codebuddy
   }
   fs.writeFileSync(filePath, bundle.replace(marker, replacement));
   console.log(`patched ${name}: browser preview probe UA -> Chrome`);
+}
+
+// daemon 调每个 worker 的 /api/v1/metrics?local=true 时，只使用注册文件里的 password；
+// 本地上游 worker 自动注册不写 password，导致请求缺 Authorization，被 worker 的
+// GatewayAuth 拒绝并返回 401，监控页 worker 卡片显示"异常 / HTTP 401"。
+// 这里在该密码缺失时，对回环地址的 worker 回退使用进程继承的网关密码。
+const METRICS_AUTH_RE =
+  /(\w+)=\(0,(\w+)\.Cv\)\(\);(\w+)\.password&&\(\1\.Authorization=`Bearer \$\{\3\.password\}`\);/g;
+for (const name of ['codebuddy-headless.js', 'codebuddy-lite-wb.mjs', 'codebuddy.js']) {
+  const filePath = path.join(pkgDir, 'dist', name);
+  const bundle = fs.readFileSync(filePath, 'utf8');
+  const hits = (bundle.match(METRICS_AUTH_RE) || []).length;
+  if (hits !== 5) {
+    console.error(`${name}: worker 代理/指标认证补丁需要恰好匹配 5 处，实际 ${hits}（上游代码可能已变化）`);
+    process.exit(1);
+  }
+  const patched = bundle.replace(METRICS_AUTH_RE, (_, headersVar, modVar, workerVar) => {
+    const fallback =
+      `(process.env.CODEBUDDY_GATEWAY_PASSWORD&&` +
+      `/^http:\\/\\/(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):\\d+\\/?$/.test(${workerVar}.url)&&` +
+      'process.env.CODEBUDDY_GATEWAY_PASSWORD)';
+    const secret = `${workerVar}.password||${fallback}`;
+    return (
+      `${headersVar}=(0,${modVar}.Cv)();(${secret})&&(` +
+      `${headersVar}.Authorization=\`Bearer \${${secret}}\`);`
+    );
+  });
+  fs.writeFileSync(filePath, patched);
+  console.log(`patched ${name}: worker metrics auth falls back to gateway password`);
 }
