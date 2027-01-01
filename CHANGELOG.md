@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.193.0-1
+
+- 自动同步上游 `@tencent-ai/codebuddy-code` 至 2.193.0。
+
 ## 2.192.0-4
 
 - 修复 daemon 汇总本地 worker 指标时缺少认证导致监控页显示 `异常 / HTTP 401` 的问题
