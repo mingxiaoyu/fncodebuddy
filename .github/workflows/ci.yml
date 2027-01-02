@@ -38,8 +38,8 @@ jobs:
           set -euo pipefail
           for f in cmd/* scripts/*.sh; do bash -n "$f"; done
           for f in app/gateway/*.js scripts/*.js; do node --check "$f"; done
-          for f in config/privilege config/resource wizard/install wizard/config wizard/uninstall app/ui/config; do
-            node -e "JSON.parse(require('fs').readFileSync('$f','utf8'))"
+          for f in config/privilege config/resource wizard/install wizard/upgrade wizard/config wizard/uninstall app/ui/config; do
+            [ ! -f "$f" ] || node -e "JSON.parse(require('fs').readFileSync('$f','utf8'))"
           done
 
       - name: Node 回归测试

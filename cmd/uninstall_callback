@@ -6,10 +6,39 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 
 case "${wizard_data_action:-keep}" in
     delete|delete_keep_login) ;;
-    *) echo "保留全部新旧应用数据；共享目录和外部目录不变。"; exit 0 ;;
+    *) echo "保留全部应用数据；共享目录和外部目录不变。"; exit 0 ;;
 esac
 cb_resolve_paths && cb_prepare_code || { echo "应用代码不可信，未删除数据。" >&2; exit 1; }
 bash "${DIR}/main" stop || { echo "无法确认 supervisor 已停止，未删除数据。" >&2; exit 1; }
+
+# 删除全部数据时，一并清理旧版本留在共享目录 codebuddy 下的默认工作区内容（目录本身保留给平台）。
+delete_legacy_shared_workspace() {
+    local p entry rc=0
+    local -a shares=()
+    local IFS=':'
+    for p in ${TRIM_DATA_SHARE_PATHS:-}; do
+        [ -n "$p" ] || continue
+        p="${p%/}"
+        case "$p" in
+            */"${APP_NAME}") [ ! -L "$p" ] && [ -d "$p" ] && shares+=("$p") ;;
+        esac
+    done
+    unset IFS
+    for p in "${shares[@]+"${shares[@]}"}"; do
+        for entry in "$p"/* "$p"/.[!.]* "$p"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            rm -rf -- "$entry" 2>/dev/null || rc=1
+        done
+        if [ -z "$(ls -A -- "$p" 2>/dev/null)" ]; then
+            echo "已清理旧共享工作区内容：$p"
+        else
+            echo "未能完全清理旧共享工作区内容：$p" >&2
+            rc=1
+        fi
+    done
+    return "$rc"
+}
+
 # Directory descriptors anchor every operation; user home paths are never copied through the filesystem.
 env -i PATH=/usr/bin:/bin CB_PACKAGE_GROUP_GID="${CB_PKG_GID:-}" "$NODE_BIN" - "${wizard_data_action}" "$APP_NAME" "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}" <<'NODE'
 'use strict';
@@ -43,10 +72,10 @@ function secureParents(dir) {
 }
 function preserved(rel) {
   if (/^users\/[1-9][0-9]*\/identity\.json$/.test(rel)) return true;
-  const prefixes = ['', 'home/'];
   const match = /^users\/([1-9][0-9]*)\/home\//.exec(rel);
-  if (match) prefixes.push(`users/${match[1]}/home/`);
-  return prefixes.some(prefix => login.some(item => rel === prefix + item || rel.startsWith(prefix + item + '/')));
+  if (!match) return false;
+  const prefix = `users/${match[1]}/home/`;
+  return login.some(item => rel === prefix + item || rel.startsWith(prefix + item + '/'));
 }
 function clean(fd, rel = '') {
   const base = `/proc/self/fd/${fd}`;
@@ -90,6 +119,14 @@ for (const input of new Set(roots.filter(Boolean))) {
     console.error(err.message);
   }
 }
-console.log('共享资源、用户选择的外部目录及其 ACL 均未修改；保留凭据不保证上游登录仍有效。');
+console.log('用户选择的外部目录及其 ACL 均未修改；保留凭据不保证上游登录仍有效。');
 process.exitCode = failed ? 1 : 0;
 NODE
+rc=$?
+if [ "$wizard_data_action" = delete ]; then
+    delete_legacy_shared_workspace || rc=1
+fi
+if [ "$rc" -ne 0 ] && [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+    echo "部分应用数据未能删除，请检查目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+fi
+exit "$rc"

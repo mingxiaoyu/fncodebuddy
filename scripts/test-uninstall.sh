@@ -32,12 +32,15 @@ seed
 bash "$ROOT/cmd/uninstall_callback"
 [ -f "$VAR/users/1001/home/.codebuddy/session.json" ] || fail 'keep removed data'
 wizard_data_action=delete_keep_login bash "$ROOT/cmd/uninstall_callback"
-for f in "$VAR/home/.codebuddy/auth.json" "$VAR/users/1001/home/.codebuddy/auth.json" "$VAR/users/1002/home/.local/share/CodeBuddyExtension/Data/Public/auth/token" "$HOME_DIR/.codebuddy/auth.json"; do
+for f in "$VAR/users/1001/home/.codebuddy/auth.json" "$VAR/users/1002/home/.local/share/CodeBuddyExtension/Data/Public/auth/token"; do
     [ -f "$f" ] || fail "credential missing $f"
+done
+for f in "$VAR/home/.codebuddy/auth.json" "$HOME_DIR/.codebuddy/auth.json"; do
+    [ ! -e "$f" ] || fail "legacy data retained $f"
 done
 [ ! -e "$VAR/users/1001/home/.codebuddy/session.json" ] || fail 'session retained'
 [ -f "$VAR/users/1001/identity.json" ] || fail 'account binding metadata removed'
-[ -f "$SHARE/workspace/keep.txt" ] || fail 'shared data deleted'
+[ -f "$SHARE/workspace/keep.txt" ] || fail 'shared data deleted on keep-login'
 seed
 mkdir -p "$TMP/external"
 echo secret > "$TMP/external/secret"
@@ -45,10 +48,11 @@ ln -s "$TMP/external" "$VAR/escape"
 wizard_data_action=delete bash "$ROOT/cmd/uninstall_callback"
 [ -f "$TMP/external/secret" ] || fail 'symlink escape deleted external file'
 [ -z "$(ls -A "$VAR")" ] || fail 'delete left app data'
-[ -f "$SHARE/workspace/keep.txt" ] || fail 'delete changed shared resource'
+[ -z "$(ls -A "$HOME_DIR")" ] || fail 'delete left legacy home data'
+[ -d "$SHARE" ] && [ -z "$(ls -A "$SHARE")" ] || fail 'delete left legacy shared workspace or removed share dir'
 seed
 rm "$VAR/users/1001/home/.codebuddy/auth.json"
 ln -s "$TMP/external/secret" "$VAR/users/1001/home/.codebuddy/auth.json"
 if wizard_data_action=delete_keep_login bash "$ROOT/cmd/uninstall_callback"; then fail 'credential symlink accepted'; fi
 [ -f "$TMP/external/secret" ] || fail 'credential link touched external data'
-echo 'OK: per-user credentials, legacy data and external-directory safety'
+echo 'OK: per-user credentials, legacy cleanup and external-directory safety'

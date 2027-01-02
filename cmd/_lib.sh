@@ -37,7 +37,6 @@ cb_resolve_paths() {
     APP_ROOT_DIR="$(readlink -f -- "${APP_DIR}" 2>/dev/null)" || return 1
     [ -n "${APP_ROOT_DIR}" ] || return 1
     REAL_APP_DIR="${APP_ROOT_DIR}"
-    [ ! -d "${REAL_APP_DIR}/target/node" ] || REAL_APP_DIR="${REAL_APP_DIR}/target"
     DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
     NODE_RUNTIME_APP_DIR="/var/apps/nodejs_v24/target"
     NODE_RUNTIME_BIN="${NODE_RUNTIME_APP_DIR}/bin/node"
@@ -170,6 +169,24 @@ cb_prepare_data() {
     export DATA_DIR CONTROL_SOCK PID_FILE LOG NODE_SHIM_DIR WIZARD_ENV
 }
 
+# 比较形如 <major>.<minor>.<patch>[-<revision>] 的包版本（忽略可选的 v 前缀）。
+# 缺省段按 0 处理，因此 2.192.0 == 2.192.0-0；格式非法时返回 1。
+cb_ver_le() {
+    local a="${1#v}" b="${2#v}"
+    local -a ap bp
+    local i x y
+    IFS='.-' read -r -a ap <<< "$a"
+    IFS='.-' read -r -a bp <<< "$b"
+    for i in 0 1 2 3; do
+        x="${ap[i]:-0}"; y="${bp[i]:-0}"
+        case "$x" in ''|*[!0-9]*) return 1 ;; esac
+        case "$y" in ''|*[!0-9]*) return 1 ;; esac
+        if (( 10#$x < 10#$y )); then return 0; fi
+        if (( 10#$x > 10#$y )); then return 1; fi
+    done
+    return 0
+}
+
 cb_log() {
     cb_secure_chain "$(dirname -- "$LOG")" || return 1
     if [ -e "$LOG" ] || [ -L "$LOG" ]; then
@@ -191,7 +208,7 @@ cb_ensure_node_shims() {
         candidate="$NODE_BIN"
         if [ "$tool" != node ]; then
             candidate=""
-            for file in "/var/apps/nodejs_v24/target/bin/$tool" "/var/apps/nodejs_v24/target/node/bin/$tool" "/usr/bin/$tool" "/usr/local/bin/$tool"; do
+            for file in "/var/apps/nodejs_v24/target/bin/$tool" "/usr/bin/$tool" "/usr/local/bin/$tool"; do
                 [ -x "$file" ] || continue
                 resolved="$(readlink -f -- "$file")" || continue
                 cb_secure_file "$resolved" || continue

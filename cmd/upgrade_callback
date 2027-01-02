@@ -5,6 +5,6 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "${DIR}/_lib.sh"
 cb_resolve_paths
 cb_prepare_data && cb_load_settings || exit 1
-cb_log "upgrade_callback"
+cb_log "upgrade_callback (old=${TRIM_OLD_APPVER:-?} new=${TRIM_APPVER:-?} ack=${wizard_upgrade_ack:-none})"
 "${DIR}/main" start || { cb_log "upgrade_callback: start failed, see log"; exit 1; }
 exit 0

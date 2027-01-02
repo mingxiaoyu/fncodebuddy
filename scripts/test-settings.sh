@@ -34,4 +34,15 @@ else
     echo 'SKIP: filesystem does not support real symlinks'
 fi
 grep -qx keep "$TMP/external" || fail "external file changed"
+
+cb_ver_le 2.192.0-4 2.192.0-4 || fail "ver le equal"
+cb_ver_le 2.192.0-3 2.192.0-4 || fail "ver le older"
+cb_ver_le 2.191.9-9 2.192.0-4 || fail "ver le minor"
+cb_ver_le 2.192.0 2.192.0-4 || fail "ver le missing revision"
+cb_ver_le v2.192.0-4 2.192.0-4 || fail "ver le v prefix"
+if cb_ver_le 2.192.0-5 2.192.0-4; then fail "ver le newer revision"; fi
+if cb_ver_le 2.192.1-1 2.192.0-4; then fail "ver le newer minor"; fi
+if cb_ver_le 2.193.0-1 2.192.0-4; then fail "ver le newer patch"; fi
+if cb_ver_le 3.0.0 2.192.0-4; then fail "ver le newer major"; fi
+if cb_ver_le bogus 2.192.0-4; then fail "ver le invalid"; fi
 echo 'OK: validated settings without shared HOME/workspace'

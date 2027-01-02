@@ -1,12 +1,17 @@
 #!/bin/bash
-# 升级前：记录仍在运行的任务数（升级会重启服务，运行中的任务会被中断，会话历史会保留）。
+# 升级前：记录旧版本与仍在运行的任务数（升级会重启服务，运行中的任务会被中断）。
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_lib.sh
 . "${DIR}/_lib.sh"
 cb_resolve_paths
 
+old_ver="${TRIM_OLD_APPVER:-}"
+if [ -n "$old_ver" ] && cb_ver_le "$old_ver" "2.192.0-4"; then
+    cb_log "upgrade_init: 从 ${old_ver} 升级到 ${TRIM_APPVER:-?}：<=2.192.0-4 的旧数据与登录态不兼容，新版不会自动迁移（旧文件原位保留）"
+fi
+
 if cb_prepare_code && cb_prepare_data && cb_running; then
     n="$(env -i PATH=/usr/bin:/bin "${NODE_BIN}" "${CTL_JS}" "${CONTROL_SOCK}" jobs 2>/dev/null || echo "?")"
-    cb_log "upgrade_init: 升级前运行中的后台任务数=${n}（升级将重启服务，历史会话会保留）"
+    cb_log "upgrade_init: 升级前运行中的后台任务数=${n}（升级将重启服务）"
 fi
 exit 0
