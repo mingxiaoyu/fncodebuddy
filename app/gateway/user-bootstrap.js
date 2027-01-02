@@ -3,6 +3,14 @@
   const script = document.currentScript;
   const prefix = new URL(script.src).pathname.replace(/\/__fnos\/user-bootstrap\.js$/, '');
   const entry = script.dataset.entry;
+  const qrAsset = script.dataset.qr || '';
+  const isMobile = (() => {
+    const nav = window.navigator || {};
+    const ua = String(nav.userAgent || '');
+    if (nav.userAgentData && nav.userAgentData.mobile) return true;
+    if (/Android|iPhone|iPad|iPod|Mobile|HarmonyOS|OpenHarmony/i.test(ua)) return true;
+    return nav.maxTouchPoints > 1 && /Macintosh/i.test(ua);
+  })();
   const nativeFetch = window.fetch.bind(window);
   const NativeXHR = window.XMLHttpRequest;
   const NativeWS = window.WebSocket;
@@ -12,6 +20,11 @@
   let uid;
   let stopped = false;
   let checking;
+  let loginHelper = null;
+  let qrModulePromise = null;
+  let helperSequence = 0;
+  let loginOpenPending = false;
+  let loginOpenTimer = null;
   // Pool of single-use WebSocket tokens. The upstream WebSocket constructor must be
   // called synchronously from the wrapped constructor, so tokens are pre-fetched and
   // popped synchronously; an async refill keeps the pool topped up.
@@ -41,6 +54,9 @@
     for (const close of connections) close();
     connections.clear();
     for (const memory of memories) memory.clear();
+    loginHelper = null;
+    loginOpenPending = false;
+    if (loginOpenTimer) { clearTimeout(loginOpenTimer); loginOpenTimer = null; }
     history.replaceState(null, '', location.pathname);
     const notice = document.createElement('div');
     notice.setAttribute('role', 'alert');
@@ -56,6 +72,153 @@
     if (url.origin !== location.origin && url.origin !== location.origin.replace(/^http/, 'ws')) return null;
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) url.pathname = prefix + url.pathname;
     return url.pathname === prefix || url.pathname.startsWith(prefix + '/') ? url : null;
+  }
+  function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).then(() => true, () => false);
+    }
+    return Promise.resolve(false);
+  }
+  async function copyWithFallback(text) {
+    if (await copyText(text)) return true;
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.cssText = 'position:fixed;left:-9999px;top:0';
+      (document.body || document.documentElement).appendChild(area);
+      area.select();
+      const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+      if (area.remove) area.remove();
+      return ok !== false;
+    } catch { return false; }
+  }
+  function makeElement(tag, cssText) {
+    const element = document.createElement(tag);
+    if (cssText) element.style.cssText = cssText;
+    return element;
+  }
+  function ensureLoginHelper() {
+    if (loginHelper) return loginHelper;
+    const root = makeElement('div',
+      'position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif');
+    root.setAttribute('data-fncb-login-helper', '');
+    const card = makeElement('div',
+      'width:100%;max-width:360px;max-height:90vh;overflow:auto;background:#fff;color:#111;border-radius:16px;padding:20px;box-sizing:border-box;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.35)');
+    const title = makeElement('div', 'font-size:17px;font-weight:600;margin-bottom:8px');
+    title.textContent = '手机登录协助';
+    const hint = makeElement('div', 'font-size:13px;line-height:1.6;color:#555;margin-bottom:14px');
+    hint.textContent = '飞牛 App 内无法唤起微信。请用微信扫描二维码，或复制登录链接到系统浏览器打开。';
+    const qrBox = makeElement('div', 'width:220px;height:220px;margin:0 auto 12px;display:flex;align-items:center;justify-content:center;background:#f5f5f5;border-radius:10px;overflow:hidden');
+    const img = document.createElement('img');
+    img.setAttribute('alt', '登录二维码');
+    img.style.cssText = 'width:220px;height:220px;display:none;image-rendering:pixelated';
+    const placeholder = makeElement('div', 'font-size:13px;color:#777;padding:12px');
+    placeholder.textContent = '正在生成二维码…';
+    qrBox.appendChild(img);
+    qrBox.appendChild(placeholder);
+    const urlBox = makeElement('div', 'font-size:12px;line-height:1.5;color:#444;background:#f5f5f5;border-radius:8px;padding:10px;margin-bottom:14px;word-break:break-all;max-height:88px;overflow:auto;text-align:left;user-select:text');
+    const actions = makeElement('div', 'display:flex;gap:10px');
+    const copy = makeElement('button', 'flex:1;padding:11px 12px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:14px;font-weight:500');
+    copy.setAttribute('type', 'button');
+    copy.textContent = '复制登录链接';
+    const close = makeElement('button', 'padding:11px 16px;border:1px solid #ddd;border-radius:10px;background:#fff;color:#333;font-size:14px');
+    close.setAttribute('type', 'button');
+    close.textContent = '关闭';
+    actions.appendChild(copy);
+    actions.appendChild(close);
+    card.appendChild(title);
+    card.appendChild(hint);
+    card.appendChild(qrBox);
+    card.appendChild(urlBox);
+    card.appendChild(actions);
+    root.appendChild(card);
+    copy.addEventListener('click', () => {
+      if (!loginHelper || !loginHelper.authUrl) return;
+      copyWithFallback(loginHelper.authUrl).then(ok => {
+        if (!loginHelper) return;
+        loginHelper.copy.textContent = ok ? '已复制' : '复制失败，请长按链接';
+        setTimeout(() => { if (loginHelper) loginHelper.copy.textContent = '复制登录链接'; }, 2000);
+      });
+    });
+    close.addEventListener('click', () => { root.style.display = 'none'; });
+    document.body.appendChild(root);
+    loginHelper = { root, img, placeholder, urlBox, copy, close, authUrl: '', sequence: 0 };
+    return loginHelper;
+  }
+  function renderLoginQR(helper, authUrl) {
+    const sequence = ++helper.sequence;
+    helper.img.style.display = 'none';
+    helper.placeholder.style.display = '';
+    helper.placeholder.textContent = '正在生成二维码…';
+    if (!qrAsset) {
+      helper.placeholder.textContent = '请复制登录链接到系统浏览器打开';
+      return;
+    }
+    if (!qrModulePromise) {
+      const qrURL = new URL(qrAsset, location.href);
+      if (qrURL.origin === location.origin && qrURL.pathname.startsWith('/assets/')) {
+        qrURL.pathname = prefix + qrURL.pathname;
+      }
+      qrModulePromise = import(qrURL.href).catch(error => { qrModulePromise = null; throw error; });
+    }
+    qrModulePromise.then(module => {
+      if (!loginHelper || loginHelper !== helper || helper.sequence !== sequence) return;
+      const qr = module.default || module;
+      return Promise.resolve(qr.toDataURL(authUrl, { width: 220, margin: 1, errorCorrectionLevel: 'M' })).then(dataUrl => {
+        if (!loginHelper || loginHelper !== helper || helper.sequence !== sequence) return;
+        if (typeof dataUrl !== 'string' || !dataUrl) throw new Error('Empty QR code');
+        helper.img.src = dataUrl;
+        helper.img.style.display = 'block';
+        helper.placeholder.style.display = 'none';
+      });
+    }).catch(() => {
+      if (loginHelper === helper && helper.sequence === sequence) {
+        helper.placeholder.textContent = '二维码生成失败，请复制链接用系统浏览器打开';
+      }
+    });
+  }
+  function showLoginHelper(authUrl) {
+    if (!isMobile || stopped) return;
+    const helper = ensureLoginHelper();
+    helper.authUrl = authUrl;
+    helper.urlBox.textContent = authUrl;
+    helper.copy.textContent = '复制登录链接';
+    helper.root.style.display = 'flex';
+    renderLoginQR(helper, authUrl);
+  }
+  function hideLoginHelper() {
+    if (loginHelper) loginHelper.root.style.display = 'none';
+  }
+  function markLoginOpenPending() {
+    loginOpenPending = true;
+    if (loginOpenTimer) clearTimeout(loginOpenTimer);
+    loginOpenTimer = setTimeout(() => { loginOpenPending = false; loginOpenTimer = null; }, 30000);
+  }
+  function clearLoginOpenPending() {
+    loginOpenPending = false;
+    if (loginOpenTimer) { clearTimeout(loginOpenTimer); loginOpenTimer = null; }
+  }
+  function observeAuthResponse(response, path) {
+    if (!isMobile) return;
+    if (!path.endsWith('/api/v1/auth/account/login') && !path.endsWith('/api/v1/auth/account/status')) return;
+    const isLogin = path.endsWith('/api/v1/auth/account/login');
+    if (isLogin && response.ok) markLoginOpenPending();
+    try {
+      const copy = response.clone();
+      copy.json().then(payload => {
+        if (!payload || typeof payload !== 'object') return;
+        const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+        if (isLogin
+            && typeof data.authUrl === 'string' && data.authUrl.length > 0 && data.authUrl.length <= 8192) {
+          showLoginHelper(data.authUrl);
+        } else if (!isLogin
+            && (data.authenticated === true || data.account)) {
+          clearLoginOpenPending();
+          hideLoginHelper();
+        }
+      }).catch(() => {});
+    } catch {}
   }
   async function identity() {
     const response = await nativeFetch(prefix + '/__fnos/user', { cache: 'no-store', credentials: 'same-origin',
@@ -186,6 +349,7 @@
         const response = await nativeFetch(url.href, init);
         active();
         if (response.status === 409 || response.status === 403) { stop(); throw new Error('Identity rejected'); }
+        observeAuthResponse(response, url.pathname);
         if (!response.body) { connections.delete(close); return response; }
         const reader = response.body.getReader();
         const body = new ReadableStream({
@@ -275,6 +439,17 @@
           }
         }
         close() { if (this.fnosClose) connections.delete(this.fnosClose); return super.close(); }
+      };
+    }
+    if (isMobile) {
+      const nativeOpen = window.open.bind(window);
+      window.open = function (url, ...args) {
+        if (loginOpenPending && typeof url === 'string' && /^https?:\/\//i.test(url)) {
+          clearLoginOpenPending();
+          showLoginHelper(url);
+          return null;
+        }
+        return nativeOpen(url, ...args);
       };
     }
     window.addEventListener('focus', () => { if (!stopped) { checkIdentity().catch(() => {}); refillTokens(); } });

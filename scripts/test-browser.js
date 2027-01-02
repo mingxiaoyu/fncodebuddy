@@ -17,7 +17,43 @@ class Storage {
   removeItem(k) { this.values.delete(String(k)); }
 }
 const tick = async () => { for (let i = 0; i < 15; i++) await new Promise(resolve => setImmediate(resolve)); };
-async function browser(uid, stores) {
+function fakeElement(tag) {
+  return {
+    tagName: String(tag).toUpperCase(),
+    style: {}, attributes: {}, children: [], listeners: {},
+    textContent: '', className: '', src: '', value: '', parentNode: null,
+    setAttribute(key, value) { this.attributes[key] = String(value); },
+    removeAttribute(key) { delete this.attributes[key]; },
+    appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    click() { for (const fn of this.listeners.click || []) fn({ preventDefault() {}, stopPropagation() {} }); },
+    select() { this.selected = true; },
+    focus() {},
+    remove() {
+      if (!this.parentNode) return;
+      const index = this.parentNode.children.indexOf(this);
+      if (index >= 0) this.parentNode.children.splice(index, 1);
+      this.parentNode = null;
+    },
+  };
+}
+function findByAttribute(root, name) {
+  for (const child of root.children || []) {
+    if (child.attributes && name in child.attributes) return child;
+    const found = findByAttribute(child, name);
+    if (found) return found;
+  }
+  return null;
+}
+function findButton(root, text) {
+  if (root.textContent === text) return root;
+  for (const child of root.children || []) {
+    const found = findButton(child, text);
+    if (found) return found;
+  }
+  return null;
+}
+async function browser(uid, stores, options = {}) {
   let trusted = uid;
   let imported = false;
   let notice;
@@ -25,6 +61,9 @@ async function browser(uid, stores) {
   let unregisters = 0;
   const deleted = [];
   const network = [];
+  const copied = [];
+  const opened = [];
+  let statusAuthenticated = false;
   const target = new EventTarget();
   const docTarget = new EventTarget();
   class XHR extends EventTarget {
@@ -38,8 +77,16 @@ async function browser(uid, stores) {
     send(data) { this.data = data; }
     close() { this.closed = true; this.dispatchEvent(new Event('close')); }
   }
+  const body = fakeElement('body');
+  const originalReplaceChildren = body.replaceChildren;
+  body.replaceChildren = (...nodes) => {
+    body.children = [];
+    for (const node of nodes) if (node && typeof node === 'object') body.appendChild(node);
+    notice = nodes.map(node => node && node.textContent || '').join('');
+  };
   const context = {
     URL, URLSearchParams, Request, Response, Headers, AbortController, ReadableStream, Event, DOMException,
+    setTimeout, clearTimeout,
     indexedDB: {
       deleteDatabase(name) { assert.equal(name, 'mcp-ui-cache'); const req = {}; setImmediate(() => req.onsuccess()); return req; },
       open(name) { return name; },
@@ -48,17 +95,26 @@ async function browser(uid, stores) {
     location: { href: 'http://nas.local' + prefix + '/?session=old#path', origin: 'http://nas.local', pathname: prefix + '/', reload() { throw Error('unexpected reload'); } },
     history: { replaceState(...args) { context.cleanedURL = args[2]; } },
     addEventListener: target.addEventListener.bind(target),
+    open(url, targetName) { opened.push([url, targetName]); return { closed: false, close() {} }; },
     document: {
-      currentScript: { src: 'http://nas.local' + prefix + '/__fnos/user-bootstrap.js', dataset: { entry: '/assets/fixture.js' } },
+      currentScript: { src: 'http://nas.local' + prefix + '/__fnos/user-bootstrap.js', dataset: { entry: '/assets/fixture.js', qr: '/assets/browser-test.js' } },
       visibilityState: 'visible', addEventListener: docTarget.addEventListener.bind(docTarget),
-      createElement() { return { setAttribute() {}, style: {} }; },
-      body: { replaceChildren(element) { notice = element.textContent; } },
+      createElement: fakeElement,
+      execCommand() { return false; },
+      body,
     },
-    navigator: { serviceWorker: {
-      controller: null,
-      async getRegistrations() { return [{ scope: 'http://nas.local' + prefix + '/', async unregister() { unregisters++; } }, { scope: 'http://nas.local/other/', async unregister() { throw Error('unrelated registration'); } }]; },
-      async register() { return 'unrelated'; },
-    } },
+    navigator: {
+      userAgent: options.mobile
+        ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
+        : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      maxTouchPoints: options.mobile ? 5 : 0,
+      clipboard: { async writeText(text) { copied.push(text); } },
+      serviceWorker: {
+        controller: null,
+        async getRegistrations() { return [{ scope: 'http://nas.local' + prefix + '/', async unregister() { unregisters++; } }, { scope: 'http://nas.local/other/', async unregister() { throw Error('unrelated registration'); } }]; },
+        async register() { return 'unrelated'; },
+      },
+    },
     caches: { async keys() { return ['workbox']; }, async open() { return {
       async keys() { return [{ url: 'http://nas.local' + prefix + '/api/private' }, { url: 'http://nas.local/other/public' }, { url: 'http://nas.local/api/other-app' }]; },
       async delete(request) { deleted.push(request.url); },
@@ -81,6 +137,13 @@ async function browser(uid, stores) {
         return new Response(JSON.stringify({ token: 'a'.repeat(64) }), { status: 200 });
       }
       if (/\/null-(204|205|304)$/.test(request.url)) return new Response(null, { status: Number(request.url.slice(-3)) });
+      if (request.url.endsWith('/api/v1/auth/account/login')) {
+        assert.equal(request.method, 'POST');
+        return new Response(JSON.stringify({ success: true, authUrl: 'https://example.test/wechat-login?state=abc' }));
+      }
+      if (request.url.endsWith('/api/v1/auth/account/status')) {
+        return new Response(JSON.stringify({ authenticated: statusAuthenticated }));
+      }
       if (request.url.endsWith('/events')) {
         streamSignal = request.signal;
         return new Response(new ReadableStream({ start(stream) {
@@ -98,10 +161,21 @@ async function browser(uid, stores) {
       assert.equal(url, 'http://nas.local' + prefix + '/assets/fixture.js');
       imported = true;
     },
+    async __testImportQR(url) {
+      assert.equal(url, 'http://nas.local' + prefix + '/assets/browser-test.js');
+      return {
+        default: {
+          async toDataURL(text) { return 'data:image/png;base64,' + Buffer.from(text).toString('base64'); },
+        },
+      };
+    },
   };
   context.window = context;
   vm.createContext(context);
-  vm.runInContext(source.replace('await import(moduleURL.href)', 'await globalThis.__testImport(moduleURL.href)'), context);
+  const testSource = source
+    .replace('await import(moduleURL.href)', 'await globalThis.__testImport(moduleURL.href)')
+    .replace('import(qrURL.href)', 'globalThis.__testImportQR(qrURL.href)');
+  vm.runInContext(testSource, context);
   await tick();
   assert.ok(imported, notice);
   assert.equal(stores[0].getItem('codebuddy.workers.passwords'), null);
@@ -117,6 +191,44 @@ async function browser(uid, stores) {
   assert.ok([...stores[0].values.values()].every(v => !/secret|private|memory-only/.test(v)));
   assert.equal(context.localStorage.extraSensitive, 'memory-only');
   assert.ok(Object.keys(context.localStorage).includes('extraSensitive'));
+  const helper = findByAttribute(body, 'data-fncb-login-helper');
+  if (options.mobile) {
+    assert.equal(helper, null);
+    const loginResponse = await context.fetch('/api/v1/auth/account/login', { method: 'POST', body: '{}' });
+    assert.deepEqual(await loginResponse.json(), { success: true, authUrl: 'https://example.test/wechat-login?state=abc' });
+    const blockedPopup = context.open('https://example.test/wechat-login?state=abc', '_blank');
+    assert.equal(blockedPopup, null);
+    assert.deepEqual(opened, [], 'mobile suppresses upstream login popup');
+    await tick();
+    const panel = findByAttribute(body, 'data-fncb-login-helper');
+    assert.ok(panel, 'mobile login helper appears automatically');
+    assert.equal(panel.style.display, 'flex');
+    assert.ok(panel.children.some(child => child.children.some(grand => grand.textContent === 'https://example.test/wechat-login?state=abc')));
+    const qr = panel.children.flatMap(child => child.children.flatMap(grand => grand.children))[0];
+    assert.match(qr.src, /^data:image\/png;base64,/);
+    assert.equal(qr.style.display, 'block');
+    const copyButton = findButton(panel, '复制登录链接');
+    assert.ok(copyButton);
+    copyButton.click();
+    await tick();
+    assert.deepEqual(copied, ['https://example.test/wechat-login?state=abc']);
+    assert.equal(findButton(panel, '已复制').textContent, '已复制');
+    statusAuthenticated = true;
+    await context.fetch('/api/v1/auth/account/status');
+    await tick();
+    assert.equal(panel.style.display, 'none');
+    statusAuthenticated = false;
+    const otherPopup = context.open('https://example.test/docs', '_blank');
+    assert.ok(otherPopup, 'non-login popups still work on mobile');
+    assert.deepEqual(opened, [['https://example.test/docs', '_blank']]);
+  } else {
+    await context.fetch('/api/v1/auth/account/login', { method: 'POST', body: '{}' });
+    const popup = context.open('https://example.test/wechat-login?state=abc', '_blank');
+    assert.ok(popup, 'desktop leaves popup untouched');
+    assert.deepEqual(opened, [['https://example.test/wechat-login?state=abc', '_blank']]);
+    await tick();
+    assert.equal(findByAttribute(body, 'data-fncb-login-helper'), null, 'desktop leaves upstream login untouched');
+  }
   const response = await context.fetch('/api/v1/jobs', { headers: { 'X-CodeBuddy-User': 'spoof' } });
   assert.equal(await response.text(), 'ok');
   const api = network.find(request => request.url.endsWith('/api/v1/jobs'));
@@ -179,6 +291,7 @@ function buildPatch() {
     const prepare = () => {
       fs.writeFileSync(path.join(assets, 'index-test.js'), 'indexedDB.open(name);const db=`mcp-ui-cache`;console.warn(`[McpUi] IndexedDB unavailable, using memory cache only:`);');
       fs.writeFileSync(path.join(assets, 'use-i18n-test.js'), 'if([`zh`,`en`,`system`].includes(a))return a}}catch{}return`system`');
+      fs.writeFileSync(path.join(assets, 'browser-test.js'), 'getSymbolTotalCodewords();getBestVersionForData();export default Q();');
       const auth = 'h=(0,m.Cv)();w.password&&(h.Authorization=`Bearer ${w.password}`);';
       for (const name of ['codebuddy-headless.js', 'codebuddy-lite-wb.mjs', 'codebuddy.js']) fs.writeFileSync(path.join(tmp, 'dist', name), '"User-Agent":"CodeBuddy-BrowserPreview/1.0";' + auth.repeat(5));
       fs.writeFileSync(path.join(tmp, 'dist/web-ui/index.html'), '<script type="module" crossorigin src="/assets/index-test.js"></script><link rel="modulepreload" href="/assets/x.js">');
@@ -187,7 +300,10 @@ function buildPatch() {
     let result = spawnSync(process.execPath, [path.join(__dirname, 'patch-webui.js'), tmp], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     const html = fs.readFileSync(path.join(tmp, 'dist/web-ui/index.html'), 'utf8');
-    assert.equal(html, '<script src="/__fnos/user-bootstrap.js" data-entry="/assets/index-test.js"></script>');
+    assert.equal(html, '<script src="/__fnos/user-bootstrap.js" data-entry="/assets/index-test.js" data-qr="/assets/browser-test.js"></script>');
+    prepare(); fs.rmSync(path.join(assets, 'browser-test.js'));
+    result = spawnSync(process.execPath, [path.join(__dirname, 'patch-webui.js'), tmp], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0); assert.match(result.stderr, /Expected exactly one upstream QR encoder asset/);
     prepare(); fs.writeFileSync(path.join(assets, 'new-storage.js'), 'indexedDB.open("private")');
     result = spawnSync(process.execPath, [path.join(__dirname, 'patch-webui.js'), tmp], { encoding: 'utf8' });
     assert.notEqual(result.status, 0); assert.match(result.stderr, /IndexedDB usage requires isolation review/);
@@ -268,6 +384,7 @@ else (async () => {
   await browser('1000', stores);
   assert.equal(stores[0].getItem('unrelated'), 'preserved');
   await browser('1001', stores);
+  await browser('1002', stores, { mobile: true });
   assert.equal(stores[0].getItem('fncb:preference:1000:codebuddy-locale'), 'en');
   buildPatch();
   const audit = process.argv.indexOf('--audit');

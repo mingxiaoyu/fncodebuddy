@@ -99,7 +99,17 @@ for (const name of fs.readdirSync(assets).filter(name => name.endsWith('.js'))) 
   databaseConsumers++;
 }
 if (databaseConsumers !== 1) throw new Error('Expected exactly one audited MCP UI IndexedDB consumer');
-const gated = html.replace(moduleScript, `<script src="/__fnos/user-bootstrap.js" data-entry="${entries[0][1]}"></script>`)
+const qrAssets = fs.readdirSync(assets).filter(name => name.endsWith('.js')).filter(name => {
+  const bundle = fs.readFileSync(path.join(assets, name), 'utf8');
+  return bundle.includes('getSymbolTotalCodewords')
+    && bundle.includes('getBestVersionForData')
+    && /export default\b/.test(bundle);
+});
+if (qrAssets.length !== 1) {
+  throw new Error(`Expected exactly one upstream QR encoder asset, found ${qrAssets.length} (${qrAssets.join(', ')})`);
+}
+const gated = html.replace(moduleScript,
+    `<script src="/__fnos/user-bootstrap.js" data-entry="${entries[0][1]}" data-qr="/assets/${qrAssets[0]}"></script>`)
   .replace(/<link\b(?=[^>]*\brel=["']modulepreload["'])[^>]*>/g, '');
 fs.writeFileSync(htmlFile, gated);
-console.log('patched index.html: identity bootstrap gates all upstream modules; audited IndexedDB usage');
+console.log(`patched index.html: identity bootstrap gates all upstream modules; audited IndexedDB usage; mobile login QR asset ${qrAssets[0]}`);
