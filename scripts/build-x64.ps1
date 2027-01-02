@@ -261,6 +261,12 @@ if ($LASTEXITCODE -ne 0) { Fail 'Web UI 默认中文补丁失败' }
 # --- 5. 清理符号链接（fpk 里不应有）---
 Remove-ReparsePoints $Stage
 
+# --- 5.5 将 node_modules 打包为单个载荷，避免 app-center install/info 扫描大量文件超时 ---
+Write-Host '-- 打包运行时载荷'
+& $NodeExe (Join-Path $Root 'scripts\pack-runtime-payload.js') (Join-Path $Stage 'app') (Join-Path $Stage 'app\payload.tar.gz')
+if ($LASTEXITCODE -ne 0) { Fail 'pack-runtime-payload.js 失败' }
+Remove-Item -LiteralPath (Join-Path $Stage 'app\codebuddy') -Recurse -Force
+
 # --- 6. fnpack 打包（无签名调试包）---
 Write-Host '-- fnpack build --nosign'
 Get-ChildItem -LiteralPath $Stage -Filter '*.fpk' -File -ErrorAction SilentlyContinue |
@@ -311,19 +317,23 @@ try {
     if ($LASTEXITCODE -ne 0) { Fail '解包 app.tgz 失败' }
 
     Assert (-not (Test-Path -LiteralPath (Join-Path $AppDir 'node/bin/node'))) 'app.tgz 不应内置 Node'
-    foreach ($f in @(
-            'gateway/proxy.js',
-            'gateway/ctl.js',
-            'ui/config',
-            'ui/images/icon_64.png',
-            'codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy',
-            'codebuddy/node_modules/@tencent-ai/codebuddy-code/dist/codebuddy-headless.js')) {
+    foreach ($f in @('gateway/proxy.js', 'gateway/ctl.js', 'ui/config', 'ui/images/icon_64.png', 'payload.tar.gz')) {
         Assert (Test-Path -LiteralPath (Join-Path $AppDir $f) -PathType Leaf) "app.tgz 缺少 $f"
     }
 
     $appModes = Get-TarModes (Join-Path $VerifyDir 'app.tgz')
-    foreach ($f in @('gateway/proxy.js', 'gateway/ctl.js', 'codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy')) {
+    foreach ($f in @('gateway/proxy.js', 'gateway/ctl.js')) {
         Assert ($appModes.ContainsKey($f) -and $appModes[$f] -match '^-..x') "app/$f 无可执行位（实际 $($appModes[$f])）"
+    }
+
+    $PayloadFile = Join-Path $AppDir 'payload.tar.gz'
+    & $TarExe -xzf $PayloadFile -C $AppDir
+    if ($LASTEXITCODE -ne 0) { Fail '解包 payload.tar.gz 失败' }
+    $payloadModes = Get-TarModes $PayloadFile
+    $cbEntry = 'codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy'
+    Assert ($payloadModes.ContainsKey($cbEntry) -and $payloadModes[$cbEntry] -match '^-..x') "payload/$cbEntry 无可执行位（实际 $($payloadModes[$cbEntry])）"
+    foreach ($f in @($cbEntry, 'codebuddy/node_modules/@tencent-ai/codebuddy-code/dist/codebuddy-headless.js')) {
+        Assert (Test-Path -LiteralPath (Join-Path $AppDir $f) -PathType Leaf) "payload.tar.gz 缺少 $f"
     }
 
     Assert (Test-Path -LiteralPath (Join-Path $AppDir "codebuddy/node_modules/@lydell/node-pty-linux-$NpmCpu") -PathType Container) "缺少 node-pty-linux-$NpmCpu"

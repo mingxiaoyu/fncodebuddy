@@ -14,3 +14,4 @@ desktop_uidir=ui
 desktop_applaunchname=codebuddy.Application
 ctl_stop=true
 checkport=false
+micro_app=true

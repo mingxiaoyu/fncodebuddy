@@ -59,6 +59,10 @@ async function main() {
       if (!message.op) return;
       operations.push(message);
       if (message.op === 'status') return child.send({ id: message.id, ok: true, ready: true });
+      if (message.op === 'stop-user') {
+        if (!['1000', '1001'].includes(message.uid)) return child.send({ id: message.id, ok: false, status: message.uid === '9999' ? 403 : 503, error: 'private /home/user/password' });
+        return child.send({ id: message.id, ok: true, stopped: true });
+      }
       assert.ok(['ensure', 'connect'].includes(message.op));
       if (!['1000', '1001'].includes(message.uid)) return child.send({ id: message.id, ok: false, status: message.uid === '9999' ? 403 : 503, error: 'private /home/user/password' });
       const index = message.uid === '1000' ? 0 : 1;
@@ -72,9 +76,9 @@ async function main() {
       }, 10);
     });
     const [{ testPort: port }] = await once(child, 'message');
-    function request(url, headers = {}, stream = false) {
+    function request(url, headers = {}, stream = false, method = 'GET') {
       return new Promise((resolve, reject) => {
-        const req = http.request({ host: '127.0.0.1', port, path: url, headers: Array.isArray(headers) ? headers : { host: 'nas.local:5666', ...headers } }, res => {
+        const req = http.request({ host: '127.0.0.1', port, path: url, method, headers: Array.isArray(headers) ? headers : { host: 'nas.local:5666', ...headers } }, res => {
           if (stream) return resolve({ req, res });
           let body = '';
           res.on('data', data => { body += data; });
@@ -114,6 +118,24 @@ async function main() {
     const current = await request(base + '/__fnos/user', user('1001'));
     assert.deepEqual(JSON.parse(current.body), { uid: '1001', username: 'user-1001' });
     assert.equal(current.headers['cache-control'], 'no-store');
+    const beforeStop = operations.length;
+    for (const [uid, isAdmin] of [['1000', 'false'], ['1001', 'true']]) {
+      const stopped = await request(base + '/__fnos/stop-user', { ...user(uid), 'x-trim-isadmin': isAdmin }, false, 'POST');
+      assert.equal(stopped.status, 200);
+      assert.deepEqual(JSON.parse(stopped.body), { stopped: true });
+      assert.equal(stopped.headers['cache-control'], 'no-store');
+    }
+    const stopOps = operations.slice(beforeStop).filter(op => op.op === 'stop-user');
+    assert.deepEqual(stopOps.map(op => op.uid), ['1000', '1001']);
+    assert.equal(operations.slice(beforeStop).some(op => op.op === 'ensure'), false, 'stop-user must not start an instance');
+    assert.equal((await request(base + '/__fnos/stop-user', user('1000'))).status, 405);
+    assert.equal((await request(base + '/__fnos/stop-user', { 'x-trim-userid': '1000' }, false, 'POST')).status, 409);
+    assert.equal((await request(base + '/__fnos/stop-user', { 'x-trim-userid': '1000', 'x-codebuddy-user': '1001' }, false, 'POST')).status, 409);
+    assert.equal((await request(base + '/__fnos/stop-user', { ...user('1000'), origin: 'https://evil.example' }, false, 'POST')).status, 403);
+    for (const [url, uid] of [['/__fnos/stop-user', '1000'], ['/__fnos/stop-user', '9999']]) {
+      const status = await request(base + url, user(uid), false, 'POST');
+      assert.equal(status.status, uid === '9999' ? 403 : 200);
+    }
     const bootstrap = await request(base + '/__fnos/user-bootstrap.js', user('1000'));
     assert.equal(bootstrap.status, 200); assert.match(bootstrap.body, /installStorage/);
     const sw = await request(base + '/sw.js', user('1000'));

@@ -25,6 +25,10 @@
   let helperSequence = 0;
   let loginOpenPending = false;
   let loginOpenTimer = null;
+  let instanceStopped = false;
+  let closeUI = null;
+  let hostBridge = null;
+  let hostBridgePromise = null;
   // Pool of single-use WebSocket tokens. The upstream WebSocket constructor must be
   // called synchronously from the wrapped constructor, so tokens are pre-fetched and
   // popped synchronously; an async refill keeps the pool topped up.
@@ -66,6 +70,7 @@
   }
   function active() {
     if (stopped) throw new Error('Identity changed; refresh this page');
+    if (instanceStopped) throw new Error('User instance stopped');
   }
   function appURL(input) {
     const url = new URL(input, location.href);
@@ -190,6 +195,282 @@
   function hideLoginHelper() {
     if (loginHelper) loginHelper.root.style.display = 'none';
   }
+  function stopOwnInstance() {
+    instanceStopped = true;
+    tokenPool.length = 0;
+    for (const close of connections) close();
+    connections.clear();
+    return nativeFetch(prefix + '/__fnos/stop-user', {
+      method: 'POST',
+      headers: { 'X-CodeBuddy-User': uid },
+      cache: 'no-store',
+      credentials: 'same-origin',
+    }).then(response => {
+      if (response.status === 403 || response.status === 409) { stop(); throw new Error('Identity rejected'); }
+      if (!response.ok) throw new Error('Stop failed');
+      return response.json().catch(() => ({}));
+    });
+  }
+  // Minimal @trimjs/web-app host bridge (penpal handshake used by fnOS micro apps).
+  // It only exposes host page methods such as setExitPageTips and close.
+  function connectHost() {
+    if (hostBridgePromise) return hostBridgePromise;
+    hostBridgePromise = new Promise(resolve => {
+      const parent = window.parent;
+      if (!parent || parent === window || typeof parent.postMessage !== 'function'
+          || typeof window.addEventListener !== 'function') {
+        resolve(null);
+        return;
+      }
+      const pending = new Map();
+      let connected = false;
+      let sequence = 0;
+      let replyOrigin = '*';
+      let timer = null;
+      const bridge = {
+        methods: new Set(),
+        childMethods: new Set(['$emit', 'onQueryResult', 'onOsNotify']),
+        call(method, ...args) {
+          if (!bridge.methods.has(method)) return Promise.reject(new Error('Host method unavailable'));
+          return new Promise((ok, fail) => {
+            const id = `fncb-${++sequence}`;
+            const timeout = setTimeout(() => {
+              pending.delete(id);
+              fail(new Error('Host call timed out'));
+            }, 5000);
+            pending.set(id, { ok, fail, timeout });
+            try {
+              parent.postMessage({ penpal: 'call', id, methodName: method, args }, replyOrigin);
+            } catch (error) {
+              clearTimeout(timeout);
+              pending.delete(id);
+              fail(error);
+            }
+          });
+        },
+      };
+      const onMessage = event => {
+        if (event.source !== parent) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object') return;
+        if (!connected) {
+          if (data.penpal !== 'synAck') return;
+          connected = true;
+          if (timer) { clearTimeout(timer); timer = null; }
+          replyOrigin = event.origin === 'null' ? '*' : event.origin;
+          if (Array.isArray(data.methodNames)) {
+            for (const name of data.methodNames) if (typeof name === 'string') bridge.methods.add(name);
+          }
+          try {
+            parent.postMessage({ penpal: 'ack', methodNames: [...bridge.childMethods], config: { postmateVersion: '0.1.6' } }, replyOrigin);
+          } catch {
+            hostBridgePromise = null;
+            window.removeEventListener('message', onMessage);
+            resolve(null);
+            return;
+          }
+          hostBridge = bridge;
+          if (!stopped) {
+            if (bridge.methods.has('setTitle')) {
+              bridge.call('setTitle', 'WorkBuddy Code CLI').catch(() => {});
+            }
+            setHostExitTips({
+              title: '关闭 WorkBuddy',
+              content: '仅关闭界面，后台实例继续运行。如需停止我的实例，请取消后点击页面右侧“关闭”并选择“停止我的实例并关闭”。',
+            });
+          }
+          resolve(bridge);
+          return;
+        }
+        if (data.penpal === 'call' && data.id !== undefined) {
+          const supported = typeof data.methodName === 'string' && bridge.childMethods.has(data.methodName);
+          try {
+            parent.postMessage({
+              penpal: 'reply', id: data.id,
+              resolution: supported ? 'fulfilled' : 'rejected',
+              returnValue: supported ? null : { name: 'Error', message: 'Host method unavailable' },
+              ...(supported ? {} : { returnValueIsError: true }),
+            }, replyOrigin);
+          } catch {}
+          return;
+        }
+        if (data.penpal !== 'reply' || !pending.has(data.id)) return;
+        const entry = pending.get(data.id);
+        pending.delete(data.id);
+        clearTimeout(entry.timeout);
+        if (data.resolution === 'fulfilled') entry.ok(data.returnValue);
+        else entry.fail(new Error(data.returnValue && data.returnValue.message || 'Host call failed'));
+      };
+      window.addEventListener('message', onMessage);
+      timer = setTimeout(() => {
+        if (connected) return;
+        timer = null;
+        window.removeEventListener('message', onMessage);
+        hostBridgePromise = null;
+        resolve(null);
+      }, 1500);
+      try {
+        parent.postMessage({ penpal: 'syn' }, '*');
+      } catch {
+        clearTimeout(timer);
+        timer = null;
+        window.removeEventListener('message', onMessage);
+        hostBridgePromise = null;
+        resolve(null);
+      }
+    });
+    return hostBridgePromise;
+  }
+  function setHostExitTips(params) {
+    if (!hostBridge || !hostBridge.methods.has('setExitPageTips')) return;
+    const pending = params === undefined
+      ? hostBridge.call('setExitPageTips')
+      : hostBridge.call('setExitPageTips', params);
+    pending.catch(() => {});
+  }
+  function closeHostPage() {
+    if (!hostBridge || !hostBridge.methods.has('close')) return;
+    hostBridge.call('close').catch(() => {});
+  }
+  function initializeHostUI() {
+    connectHost().catch(() => {});
+  }
+  function ensureCloseUI() {
+    if (closeUI) return closeUI;
+    const trigger = makeElement('button',
+      'position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:2147483643;border:0;border-radius:12px 0 0 12px;padding:14px 9px;background:#2563eb;color:#fff;font-size:14px;font-weight:700;letter-spacing:3px;writing-mode:vertical-rl;cursor:pointer;box-shadow:-4px 4px 18px rgba(0,0,0,.35);opacity:1;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif');
+    trigger.setAttribute('type', 'button');
+    trigger.setAttribute('data-fncb-close-trigger', '');
+    trigger.setAttribute('title', '关闭 WorkBuddy');
+    trigger.setAttribute('aria-label', '关闭 WorkBuddy');
+    trigger.textContent = '关闭';
+
+    const dialog = makeElement('div',
+      'position:fixed;inset:0;z-index:2147483645;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif');
+    dialog.setAttribute('data-fncb-close-dialog', '');
+    dialog.style.display = 'none';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    const dialogCard = makeElement('div',
+      'width:100%;max-width:360px;background:#fff;color:#111;border-radius:16px;padding:20px;box-sizing:border-box;box-shadow:0 12px 40px rgba(0,0,0,.35)');
+    const dialogTitle = makeElement('div', 'font-size:17px;font-weight:600;margin-bottom:8px');
+    dialogTitle.textContent = '关闭 WorkBuddy';
+    const dialogHint = makeElement('div', 'font-size:13px;line-height:1.6;color:#555;margin-bottom:14px');
+    dialogHint.textContent = '请选择关闭方式。默认仅关闭当前界面，不停止后台实例。';
+    const defaultButton = makeElement('button',
+      'width:100%;margin-bottom:10px;padding:11px 14px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:14px;font-weight:600;cursor:pointer');
+    defaultButton.setAttribute('type', 'button');
+    defaultButton.setAttribute('data-fncb-close-default', '');
+    defaultButton.textContent = '仅关闭界面';
+    const stopButton = makeElement('button',
+      'width:100%;margin-bottom:10px;padding:11px 14px;border:1px solid #f0b4b4;border-radius:10px;background:#fff;color:#b42318;font-size:14px;font-weight:500;cursor:pointer');
+    stopButton.setAttribute('type', 'button');
+    stopButton.setAttribute('data-fncb-close-stop', '');
+    stopButton.textContent = '停止我的实例并关闭';
+    const cancelButton = makeElement('button',
+      'width:100%;padding:11px 14px;border:1px solid #ddd;border-radius:10px;background:#fff;color:#333;font-size:14px;cursor:pointer');
+    cancelButton.setAttribute('type', 'button');
+    cancelButton.setAttribute('data-fncb-close-cancel', '');
+    cancelButton.textContent = '取消';
+    const error = makeElement('div', 'min-height:18px;margin-top:10px;color:#b42318;font-size:13px;line-height:1.4;text-align:center');
+    dialogCard.appendChild(dialogTitle);
+    dialogCard.appendChild(dialogHint);
+    dialogCard.appendChild(defaultButton);
+    dialogCard.appendChild(stopButton);
+    dialogCard.appendChild(cancelButton);
+    dialogCard.appendChild(error);
+    dialog.appendChild(dialogCard);
+
+    const closed = makeElement('div',
+      'position:fixed;inset:0;z-index:2147483644;background:#f5f5f5;color:#111;display:none;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif');
+    closed.setAttribute('data-fncb-closed-view', '');
+    closed.style.display = 'none';
+    const closedCard = makeElement('div',
+      'width:100%;max-width:360px;background:#fff;border-radius:16px;padding:24px 20px;box-sizing:border-box;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.14)');
+    const closedTitle = makeElement('div', 'font-size:18px;font-weight:600;margin-bottom:8px');
+    const closedHint = makeElement('div', 'font-size:13px;line-height:1.6;color:#555;margin-bottom:16px');
+    const reopenButton = makeElement('button',
+      'padding:11px 18px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:14px;font-weight:500;cursor:pointer');
+    reopenButton.setAttribute('type', 'button');
+    reopenButton.setAttribute('data-fncb-close-reopen', '');
+    closedCard.appendChild(closedTitle);
+    closedCard.appendChild(closedHint);
+    closedCard.appendChild(reopenButton);
+    closed.appendChild(closedCard);
+
+    const setDialogVisible = visible => { dialog.style.display = visible ? 'flex' : 'none'; };
+    const restoreStopButton = () => {
+      defaultButton.disabled = false;
+      stopButton.disabled = false;
+      cancelButton.disabled = false;
+      stopButton.textContent = '停止我的实例并关闭';
+    };
+    const showClosed = mode => {
+      setDialogVisible(false);
+      trigger.style.display = 'none';
+      closed.style.display = 'flex';
+      closeUI.closedMode = mode;
+      if (mode === 'stopped') {
+        closedTitle.textContent = '已停止当前用户的实例';
+        closedHint.textContent = '下次打开 WorkBuddy 时会重新启动。';
+        reopenButton.textContent = '重新打开';
+      } else {
+        closedTitle.textContent = 'WorkBuddy 界面已关闭';
+        closedHint.textContent = '当前用户的实例仍在后台运行。';
+        reopenButton.textContent = '重新打开界面';
+      }
+      reopenButton.focus();
+      setHostExitTips();
+      closeHostPage();
+    };
+    trigger.addEventListener('click', () => {
+      error.textContent = '';
+      restoreStopButton();
+      setDialogVisible(true);
+      defaultButton.focus();
+    });
+    defaultButton.addEventListener('click', () => showClosed('ui'));
+    cancelButton.addEventListener('click', () => {
+      setDialogVisible(false);
+      trigger.focus();
+    });
+    stopButton.addEventListener('click', () => {
+      error.textContent = '';
+      defaultButton.disabled = true;
+      stopButton.disabled = true;
+      cancelButton.disabled = true;
+      stopButton.textContent = '正在停止…';
+      stopOwnInstance().then(() => {
+        restoreStopButton();
+        showClosed('stopped');
+      }).catch(() => {
+        instanceStopped = false;
+        refillTokens();
+        restoreStopButton();
+        error.textContent = '停止失败，请稍后重试。';
+      });
+    });
+    reopenButton.addEventListener('click', () => {
+      if (closeUI.closedMode === 'stopped') {
+        location.reload();
+        return;
+      }
+      closed.style.display = 'none';
+      trigger.style.display = '';
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && dialog.style.display !== 'none') {
+        setDialogVisible(false);
+        trigger.focus();
+      }
+    });
+    document.body.appendChild(trigger);
+    document.body.appendChild(dialog);
+    document.body.appendChild(closed);
+    closeUI = { trigger, dialog, closed, closedMode: '' };
+    initializeHostUI();
+    return closeUI;
+  }
   function markLoginOpenPending() {
     loginOpenPending = true;
     if (loginOpenTimer) clearTimeout(loginOpenTimer);
@@ -230,7 +511,7 @@
     return user.uid;
   }
   function checkIdentity() {
-    active();
+    try { active(); } catch (error) { return Promise.reject(error); }
     if (!checking) checking = identity().catch(error => { stop(); throw error; }).finally(() => { checking = null; });
     return checking;
   }
@@ -459,9 +740,9 @@
         return nativeOpen(url, ...args);
       };
     }
-    window.addEventListener('focus', () => { if (!stopped) { checkIdentity().catch(() => {}); refillTokens(); } });
-    window.addEventListener('online', () => { if (!stopped) { checkIdentity().catch(() => {}); refillTokens(); } });
-    document.addEventListener('visibilitychange', () => { if (!stopped && document.visibilityState === 'visible') checkIdentity().catch(() => {}); });
+    window.addEventListener('focus', () => { if (!stopped && !instanceStopped) { checkIdentity().catch(() => {}); refillTokens(); } });
+    window.addEventListener('online', () => { if (!stopped && !instanceStopped) { checkIdentity().catch(() => {}); refillTokens(); } });
+    document.addEventListener('visibilitychange', () => { if (!stopped && !instanceStopped && document.visibilityState === 'visible') checkIdentity().catch(() => {}); });
     window.addEventListener('pagehide', () => { for (const close of connections) close(); connections.clear(); });
   }
   (async function () {
@@ -476,5 +757,6 @@
     if (moduleURL.pathname.startsWith('/assets/')) moduleURL.pathname = prefix + moduleURL.pathname;
     if (!appURL(moduleURL.href)) throw new Error('Invalid application module');
     await import(moduleURL.href);
+    ensureCloseUI();
   })().catch(stop);
 })();

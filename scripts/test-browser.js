@@ -28,7 +28,7 @@ function fakeElement(tag) {
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
     click() { for (const fn of this.listeners.click || []) fn({ preventDefault() {}, stopPropagation() {} }); },
     select() { this.selected = true; },
-    focus() {},
+    focus() { this.focused = true; },
     remove() {
       if (!this.parentNode) return;
       const index = this.parentNode.children.indexOf(this);
@@ -53,6 +53,9 @@ function findButton(root, text) {
   }
   return null;
 }
+function textOf(root) {
+  return (root.textContent || '') + (root.children || []).map(textOf).join('');
+}
 async function browser(uid, stores, options = {}) {
   let trusted = uid;
   let imported = false;
@@ -64,7 +67,40 @@ async function browser(uid, stores, options = {}) {
   const copied = [];
   const opened = [];
   let statusAuthenticated = false;
-  const target = new EventTarget();
+  const hostCalls = [];
+  let parent = null;
+  const windowListeners = {};
+  const target = {
+    addEventListener(type, fn) { (windowListeners[type] ||= new Set()).add(fn); },
+    removeEventListener(type, fn) { if (windowListeners[type]) windowListeners[type].delete(fn); },
+    dispatchEvent(event) { for (const fn of [...(windowListeners[event.type] || [])]) fn(event); },
+  };
+  if (options.hostBridge) {
+    const hostOrigin = 'http://nas.local';
+    parent = {
+      postMessage(message, targetOrigin) {
+        if (message && message.penpal === 'syn') {
+          assert.equal(targetOrigin, '*');
+          setImmediate(() => target.dispatchEvent({
+            type: 'message', source: parent, origin: hostOrigin,
+            data: { penpal: 'synAck', id: 'host-1', appName: 'codebuddy', methodNames: ['close', 'setExitPageTips', 'setTitle'], data: { config: { theme: 'dark', language: 'zh-CN' } } },
+          }));
+        } else if (message && message.penpal === 'ack') {
+          assert.equal(message.methodNames.length, 3);
+          assert.equal(message.config.postmateVersion, '0.1.6');
+          assert.equal(targetOrigin, hostOrigin);
+          hostCalls.push({ method: 'ack' });
+        } else if (message && message.penpal === 'call') {
+          assert.equal(targetOrigin, hostOrigin);
+          hostCalls.push({ method: message.methodName, args: message.args });
+          setImmediate(() => target.dispatchEvent({
+            type: 'message', source: parent, origin: hostOrigin,
+            data: { penpal: 'reply', id: message.id, resolution: 'fulfilled', returnValue: null },
+          }));
+        }
+      },
+    };
+  }
   const docTarget = new EventTarget();
   class XHR extends EventTarget {
     open(method, url) { this.method = method; this.url = url; this.headers = {}; }
@@ -92,9 +128,10 @@ async function browser(uid, stores, options = {}) {
       open(name) { return name; },
     },
     localStorage: stores[0], sessionStorage: stores[1], XMLHttpRequest: XHR, WebSocket: WS, EventSource: WS,
-    location: { href: 'http://nas.local' + prefix + '/?session=old#path', origin: 'http://nas.local', pathname: prefix + '/', reload() { throw Error('unexpected reload'); } },
+    location: { href: 'http://nas.local' + prefix + '/?session=old#path', origin: 'http://nas.local', pathname: prefix + '/', reload() { context.reloaded = true; } },
     history: { replaceState(...args) { context.cleanedURL = args[2]; } },
     addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
     open(url, targetName) { opened.push([url, targetName]); return { closed: false, close() {} }; },
     document: {
       currentScript: { src: 'http://nas.local' + prefix + '/__fnos/user-bootstrap.js', dataset: { entry: '/assets/fixture.js', qr: '/assets/browser-test.js' } },
@@ -143,6 +180,11 @@ async function browser(uid, stores, options = {}) {
         Object.defineProperty(empty, 'body', { value: new ReadableStream({ start(stream) { stream.close(); } }) });
         return empty;
       }
+      if (request.url.endsWith('/__fnos/stop-user')) {
+        assert.equal(request.method, 'POST');
+        assert.equal(request.headers.get('X-CodeBuddy-User'), trusted);
+        return new Response(JSON.stringify({ stopped: true }), { status: 200 });
+      }
       if (request.url.endsWith('/api/v1/auth/account/login')) {
         assert.equal(request.method, 'POST');
         return new Response(JSON.stringify({ success: true, authUrl: 'https://example.test/wechat-login?state=abc' }));
@@ -177,12 +219,14 @@ async function browser(uid, stores, options = {}) {
     },
   };
   context.window = context;
+  context.parent = parent || undefined;
   vm.createContext(context);
   const testSource = source
     .replace('await import(moduleURL.href)', 'await globalThis.__testImport(moduleURL.href)')
     .replace('import(qrURL.href)', 'globalThis.__testImportQR(qrURL.href)');
   vm.runInContext(testSource, context);
   await tick();
+  if (options.hostBridge) { await tick(); await tick(); }
   assert.ok(imported, notice);
   assert.equal(stores[0].getItem('codebuddy.workers.passwords'), null);
   assert.equal(stores[1].getItem('agent-session-map'), null);
@@ -280,6 +324,73 @@ async function browser(uid, stores, options = {}) {
   const stream = await context.fetch(prefix + '/events');
   const reader = stream.body.getReader(); await reader.read();
   await assert.rejects(context.navigator.serviceWorker.register(prefix + '/sw.js'), /disabled/);
+  const trigger = findByAttribute(body, 'data-fncb-close-trigger');
+  assert.ok(trigger, 'close trigger injected after app import');
+  const closeDialog = findByAttribute(body, 'data-fncb-close-dialog');
+  const closedView = findByAttribute(body, 'data-fncb-closed-view');
+  if (options.hostBridge) {
+    const titleCall = hostCalls.find(call => call.method === 'setTitle');
+    assert.ok(titleCall, 'fnOS host title set on init');
+    assert.equal(titleCall.args[0], 'WorkBuddy Code CLI');
+    const tips = hostCalls.find(call => call.method === 'setExitPageTips' && call.args && call.args[0]);
+    assert.ok(tips, 'fnOS host exit tips registered on init');
+    assert.equal(tips.args[0].title, '关闭 WorkBuddy');
+    assert.match(tips.args[0].content, /仅关闭界面/);
+  }
+  if (options.closeFlow) {
+    assert.equal(trigger.textContent, '关闭');
+    assert.equal(closeDialog.style.display, 'none');
+    trigger.click();
+    assert.equal(closeDialog.style.display, 'flex');
+    const defaultButton = findByAttribute(closeDialog, 'data-fncb-close-default');
+    const stopButton = findByAttribute(closeDialog, 'data-fncb-close-stop');
+    const cancelButton = findByAttribute(closeDialog, 'data-fncb-close-cancel');
+    assert.equal(defaultButton.textContent, '仅关闭界面');
+    assert.equal(stopButton.textContent, '停止我的实例并关闭');
+    assert.equal(cancelButton.textContent, '取消');
+    assert.equal(defaultButton.focused, true, 'default action is close UI only');
+    assert.equal(findByAttribute(closeDialog, 'data-fncb-close-remember'), null);
+    cancelButton.click();
+    assert.equal(closeDialog.style.display, 'none');
+    assert.equal(closedView.style.display, 'none');
+    const beforeDefault = network.length;
+    const closeCallsBeforeDefault = hostCalls.filter(call => call.method === 'close').length;
+    trigger.click(); defaultButton.click(); await tick();
+    assert.equal(closedView.style.display, 'flex');
+    assert.match(textOf(closedView), /当前用户的实例仍在后台运行/);
+    assert.equal(network.slice(beforeDefault).some(request => request.url.endsWith('/__fnos/stop-user')), false);
+    if (options.hostBridge) {
+      assert.equal(hostCalls.filter(call => call.method === 'close').length, closeCallsBeforeDefault + 1, 'default action asks fnOS host to close page');
+      const clearTips = hostCalls.map(call => call.method).lastIndexOf('setExitPageTips');
+      const closeCall = hostCalls.map(call => call.method).lastIndexOf('close');
+      assert.ok(clearTips > 0 && clearTips < closeCall, 'exit tips cleared before host close');
+    }
+    const reopen = findByAttribute(closedView, 'data-fncb-close-reopen');
+    assert.equal(reopen.textContent, '重新打开界面');
+    reopen.click();
+    assert.equal(closedView.style.display, 'none');
+    assert.equal(trigger.style.display, '');
+    const closeCallsBeforeStop = hostCalls.filter(call => call.method === 'close').length;
+    trigger.click(); stopButton.click(); await tick();
+    const stopRequest = network.find(request => request.url.endsWith('/__fnos/stop-user'));
+    assert.ok(stopRequest, 'stop requests own instance endpoint');
+    assert.equal(stopRequest.method, 'POST');
+    assert.equal(stopRequest.headers.get('X-CodeBuddy-User'), uid);
+    assert.equal(closedView.style.display, 'flex');
+    assert.match(textOf(closedView), /已停止当前用户的实例/);
+    assert.equal(reopen.textContent, '重新打开');
+    if (options.hostBridge) {
+      assert.equal(hostCalls.filter(call => call.method === 'close').length, closeCallsBeforeStop + 1, 'stop action closes host page after stop succeeds');
+    }
+    await assert.rejects(context.fetch(prefix + '/api/v1/jobs'), /stopped/);
+    assert.equal(network.some(request => request.url.endsWith('/__fnos/stop-user')), true);
+    const stopCount = network.filter(request => request.url.endsWith('/__fnos/stop-user')).length;
+    assert.equal(stopCount, 1, 'stopped UI does not re-request identity or restart');
+    assert.equal([...stores[0].values.keys()].some(key => /close|stop/i.test(key)), false, 'no remembered close preference');
+    reopen.click();
+    assert.equal(context.reloaded, true);
+    return;
+  }
   trusted = uid === '1000' ? '1001' : '1000';
   target.dispatchEvent(new Event('focus')); await tick();
   assert.ok(notice.includes('刷新')); assert.ok(ws.closed); assert.ok(eventSource.closed); assert.ok(streamSignal.aborted);
@@ -391,6 +502,8 @@ else (async () => {
   assert.equal(stores[0].getItem('unrelated'), 'preserved');
   await browser('1001', stores);
   await browser('1002', stores, { mobile: true });
+  await browser('1003', [new Storage(), new Storage()], { closeFlow: true });
+  await browser('1004', [new Storage(), new Storage()], { closeFlow: true, hostBridge: true });
   assert.equal(stores[0].getItem('fncb:preference:1000:codebuddy-locale'), 'en');
   buildPatch();
   const audit = process.argv.indexOf('--audit');

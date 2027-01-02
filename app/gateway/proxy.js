@@ -187,6 +187,13 @@ async function handle(req, res) {
   if (pathname === `${cfg.prefix}/__fnos/ws-token`) {
     return json(res, 200, { token: issueWsToken(uid) });
   }
+  if (pathname === `${cfg.prefix}/__fnos/stop-user`) {
+    if (req.method !== 'POST') return deny(res, 405, 'Method not allowed');
+    if (rawValues(req, 'x-codebuddy-user').length !== 1) return deny(res, 409, 'Refresh this page to confirm identity');
+    const result = await ipc('stop-user', uid);
+    if (!result.ok) return deny(res, result.status === 403 ? 403 : 503, result.status === 403 ? 'User access denied' : 'CodeBuddy temporarily unavailable');
+    return json(res, 200, { stopped: true });
+  }
   const businessPath = decodeURIComponent(pathname).replace(/\/{2,}/g, '/');
   const query = new URL(req.url, 'http://localhost').searchParams;
   const eventStream = req.method === 'GET' && /(?:^|,)\s*text\/event-stream(?:\s*;|\s*,|\s*$)/i.test(req.headers.accept || '')

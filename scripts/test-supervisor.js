@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { validUid, parseGid, parseAccount, trustedStat, prepareUser, instanceEnv, peerInode } = require('../app/gateway/supervisor.js');
+const { validUid, parseGid, parseAccount, trustedStat, prepareUser, instanceEnv, peerInode, Supervisor } = require('../app/gateway/supervisor.js');
 const { cliEnvironment, args } = require('../app/gateway/user-launch.js');
 
 test('gateway UID is canonical, non-root and within uid_t range', () => {
@@ -102,6 +102,33 @@ test('private data retains account identity and rejects UID reuse', { skip: proc
     assert.equal(prepareUser(root, account), container);
     assert.throws(() => prepareUser(root, { ...account, username: 'bob' }), /different account/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('stopUser stops only the requested instance and cancels its restart state', async () => {
+  const supervisor = new Supervisor({ grace: 0 });
+  let releaseStarting;
+  const starting = new Promise(resolve => { releaseStarting = resolve; });
+  const instance = {
+    timer: setTimeout(() => { throw new Error('restart timer must be cancelled'); }, 5000),
+    child: null, pgid: null, ready: true, failures: 4,
+    starting: starting.then(() => { throw new Error('start interrupted'); }),
+  };
+  supervisor.instances.set('1000', instance);
+  const other = { timer: setTimeout(() => {}, 5000), child: null, pgid: null, ready: true, failures: 0, starting: null };
+  supervisor.instances.set('1001', other);
+  const pending = supervisor.stopUser('1000');
+  assert.equal(instance.ready, false);
+  assert.equal(instance.timer, null);
+  releaseStarting();
+  await pending;
+  assert.equal(instance.ready, false);
+  assert.equal(instance.failures, 0);
+  assert.equal(instance.starting, null);
+  assert.equal(instance.child, null);
+  assert.equal(instance.pgid, null);
+  assert.equal(other.ready, true, 'other users remain untouched');
+  clearTimeout(other.timer);
+  await supervisor.stopUser('9999');
 });
 
 test('private data rejects a pre-existing symlink container', { skip: process.platform === 'win32' }, () => {

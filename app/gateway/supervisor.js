@@ -287,6 +287,23 @@ class Supervisor {
     throw Object.assign(new Error('user instance failed to start'), { status: 503 });
   }
 
+  async stopUser(uid) {
+    const instance = this.instances.get(uid);
+    if (!instance) return;
+    clearTimeout(instance.timer);
+    instance.timer = null;
+    await this.stopInstance(instance);
+    const starting = instance.starting;
+    if (starting) await starting.catch(() => {});
+    if (instance.starting === starting) instance.starting = null;
+    clearTimeout(instance.timer);
+    instance.timer = null;
+    instance.failures = 0;
+    instance.ready = false;
+    instance.child = null;
+    instance.pgid = null;
+  }
+
   async stopInstance(instance) {
     clearTimeout(instance.timer);
     instance.ready = false;
@@ -382,7 +399,10 @@ class Supervisor {
       let response, connection;
       try {
         if (request.op === 'status') response = { ready: !this.stopping };
-        else if (['ensure', 'connect'].includes(request.op) && validUid(request.uid)) {
+        else if (request.op === 'stop-user' && validUid(request.uid)) {
+          await this.stopUser(request.uid);
+          response = { stopped: true };
+        } else if (['ensure', 'connect'].includes(request.op) && validUid(request.uid)) {
           response = await this.ensure(request.uid);
           if (request.op === 'connect') {
             const instance = this.instances.get(request.uid);
@@ -447,4 +467,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((error) => { console.error(`supervisor: ${error.message}`); process.exit(1); });
-module.exports = { validUid, parseGid, parseAccount, trustedStat, protectedPath, prepareUser, instanceEnv, peerInode };
+module.exports = { validUid, parseGid, parseAccount, trustedStat, protectedPath, prepareUser, instanceEnv, peerInode, Supervisor };

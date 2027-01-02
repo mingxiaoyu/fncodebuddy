@@ -121,6 +121,17 @@ cb_prepare_code() {
     [ -x "$NODE_BIN" ]
 }
 
+cb_extract_payload() {
+    local payload="${REAL_APP_DIR}/payload.tar.gz"
+    [ -e "$payload" ] || [ -L "$payload" ] || return 0
+    [ ! -L "$payload" ] && [ -f "$payload" ] || return 1
+    cb_secure_file "$payload" || return 1
+    cb_secure_chain "$REAL_APP_DIR" || return 1
+    rm -rf -- "${REAL_APP_DIR}/codebuddy" || return 1
+    ( umask 022; tar -xzpf "$payload" -C "$REAL_APP_DIR" ) || return 1
+    rm -f -- "$payload" || return 1
+}
+
 cb_secure_data_alias() {
     local p="$1" depth="${2:-0}" target
     [ "$depth" -lt 40 ] || return 1

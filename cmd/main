@@ -9,6 +9,7 @@ umask 077
 fail() { echo "ERROR: $*" >&2; return 1; }
 
 start() {
+    cb_extract_payload || { fail "无法解包运行时载荷"; return 1; }
     cb_prepare_code || { fail "应用代码或 Node.js v24 运行时（nodejs_v24）不可信（父链不可被普通用户写入，目标树不得含符号链接）"; return 1; }
     cb_prepare_data || { fail "应用数据父链、runtime 或日志不安全"; return 1; }
     if cb_running; then echo "already running (pid $(cat "$PID_FILE"))"; return 0; fi

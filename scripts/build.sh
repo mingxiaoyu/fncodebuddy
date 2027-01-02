@@ -110,6 +110,10 @@ chmod +x "$STAGE"/cmd/* "$STAGE/app/gateway/proxy.js" "$STAGE/app/gateway/ctl.js
 # fpk 里不应有符号链接
 find "$STAGE" -type l -delete 2>/dev/null || true
 
+# --- 5.5 将 node_modules 打包为单个载荷，避免 app-center install/info 扫描大量文件超时 ---
+node "$ROOT/scripts/pack-runtime-payload.js" "$STAGE/app" "$STAGE/app/payload.tar.gz" || { echo "ERROR: 运行时载荷打包失败" >&2; exit 1; }
+rm -rf "$STAGE/app/codebuddy"
+
 # --- 6. fnpack ---
 cd "$STAGE"
 rm -f ./*.fpk
