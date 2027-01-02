@@ -256,6 +256,11 @@ Write-Host '-- 补丁：Web UI 默认中文'
 & $NodeExe (Join-Path $Root 'scripts\patch-webui.js') $CbDir
 if ($LASTEXITCODE -ne 0) { Fail 'Web UI 默认中文补丁失败' }
 
+# --- 3.6 打包默认技能（docs\skills -> CLI builtin\skills）---
+Write-Host '-- 打包默认技能'
+& $NodeExe (Join-Path $Root 'scripts\copy-builtin-skills.js') $Root $CbDir
+if ($LASTEXITCODE -ne 0) { Fail '默认技能打包失败' }
+
 # --- 4. 运行时使用飞牛应用中心 nodejs_v24（manifest install_dep_apps 声明），不内置 Node ---
 
 # --- 5. 清理符号链接（fpk 里不应有）---
@@ -334,6 +339,15 @@ try {
     Assert ($payloadModes.ContainsKey($cbEntry) -and $payloadModes[$cbEntry] -match '^-..x') "payload/$cbEntry 无可执行位（实际 $($payloadModes[$cbEntry])）"
     foreach ($f in @($cbEntry, 'codebuddy/node_modules/@tencent-ai/codebuddy-code/dist/codebuddy-headless.js')) {
         Assert (Test-Path -LiteralPath (Join-Path $AppDir $f) -PathType Leaf) "payload.tar.gz 缺少 $f"
+    }
+
+    $skillsSrc = Join-Path $Root 'docs\skills'
+    if (Test-Path -LiteralPath $skillsSrc -PathType Container) {
+        Get-ChildItem -LiteralPath $skillsSrc -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($skillsSrc.Length + 1).Replace('\', '/')
+            $entry = "codebuddy/node_modules/@tencent-ai/codebuddy-code/builtin/skills/$rel"
+            Assert (Test-Path -LiteralPath (Join-Path $AppDir $entry) -PathType Leaf) "payload.tar.gz 缺少默认技能 $rel"
+        }
     }
 
     Assert (Test-Path -LiteralPath (Join-Path $AppDir "codebuddy/node_modules/@lydell/node-pty-linux-$NpmCpu") -PathType Container) "缺少 node-pty-linux-$NpmCpu"

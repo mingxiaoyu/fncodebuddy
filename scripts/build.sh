@@ -102,6 +102,10 @@ rm -f "$STAGE/app/codebuddy/node_modules/.package-lock.json"
 # --- 3.5 Web UI 默认中文 ---
 (cd "$ROOT" && node scripts/patch-webui.js "$CBDIR")
 
+# --- 3.6 打包默认技能（docs/skills -> CLI builtin/skills）---
+echo '-- 打包默认技能'
+node "$ROOT/scripts/copy-builtin-skills.js" "$ROOT" "$CBDIR" || { echo "ERROR: 默认技能打包失败" >&2; exit 1; }
+
 # --- 4. 运行时使用飞牛应用中心 nodejs_v24（manifest install_dep_apps 声明），不内置 Node ---
 
 # --- 5. 权限 ---

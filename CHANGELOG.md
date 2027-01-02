@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.193.0-2
+
+- 按 NAS UID 隔离每个用户的独立工作区、CLI 实例与 Web UI，网关改为每用户 supervisor 架构；升级需确认，全量卸载时清理旧共享工作区并在保留登录态时保留 `CodeBuddyExtension`
+- 网关加固：使用共享 npmrc 与 Node PATH、兼容 nologin 飞牛账户、WebSocket 升级改用绑定 UID 的一次性 token、浏览器 POST body 原样透传；区分网关身份拒绝与上游业务 403，并补充 trim API 请求失败诊断
+- 新增 fnOS 文件授权与注入式悬浮菜单、移动端扫码登录辅助、用户级停止动作与宿主退出桥接；依赖应用中心 Node.js v24 运行时与 `micro_app` 模式
+- 补充网关集成指南、注入 UI 开发规范与 `X-CodeBuddy-User` 防漂移约定，并完善浏览器、网关、supervisor 与生命周期回归测试
+- 新增内置默认技能 `agent-home-colleague`：构建时将 `docs/skills` 打包到 CLI `builtin/skills` 并纳入产物校验；分身创建权限询问与界面选项保持一致
+
 ## 2.193.0-1
 
 - 自动同步上游 `@tencent-ai/codebuddy-code` 至 2.193.0。

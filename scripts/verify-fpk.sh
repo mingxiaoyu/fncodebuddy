@@ -49,6 +49,16 @@ if grep -q "node_modules/@lydell/node-pty-linux-${OTHER_CPU}/" "$T/payload.txt";
 if grep -q "node_modules/@tencent-ai/sandbox-cli-linux-${OTHER_CPU}/" "$T/payload.txt"; then fail "混入了非 ${PLATFORM} 的 sandbox-cli"; fi
 if grep -q "/vendor/ripgrep/${OTHER_CPU}-linux/" "$T/payload.txt"; then fail "混入了非 ${PLATFORM} 的 ripgrep"; fi
 
+echo "-- 默认技能"
+SKILLS_ROOT="$(cd "$(dirname "$0")/.." && pwd)/docs/skills"
+if [ -d "$SKILLS_ROOT" ]; then
+    while IFS= read -r rel; do
+        rel="${rel#./}"
+        entry="codebuddy/node_modules/@tencent-ai/codebuddy-code/builtin/skills/$rel"
+        grep -qx "$entry" "$T/payload.txt" || fail "payload.tar.gz 缺少默认技能 $rel"
+    done < <(cd "$SKILLS_ROOT" && find . -type f | LC_ALL=C sort)
+fi
+
 echo "-- 可执行位（owner x）"
 for f in cmd/main cmd/install_callback cmd/_lib.sh; do
     grep -E " ${f}\$" "$T/pkg-v.txt" | grep -qE '^-..x' || fail "$f 无可执行位"
