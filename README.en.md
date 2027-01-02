@@ -49,7 +49,7 @@ It bundles the official Web UI (chat, editor, terminal) and runs persistently on
 
 ### npm registry (set during installation or in App Settings; default Tencent Cloud)
 
-Used when MCP / `npx` install dependencies through npm. The package account validates and saves `wizard.env`; each independent instance receives `npm_config_registry`. Installation, upgrade and configuration no longer create or modify the legacy shared `home/.npmrc`.
+Used when MCP / `npx` install dependencies through npm. The package account validates and saves `wizard.env` and generates the administrator-managed `${TRIM_PKGETC}/npmrc`; instances share it through `NPM_CONFIG_USERCONFIG`, and invalid registries or symlinks are rejected. Each instance keeps `cache` and `prefix` inside its own directory so npm never uses the dependency `nodejs_v24` global prefix. Installation, upgrade and configuration no longer create or modify the legacy shared `home/.npmrc`.
 
 | Registry | URL |
 |---|---|
@@ -121,7 +121,7 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 ## Known Limitations
 
-- The runtime depends on the App Center `nodejs_v24` app (`install_dep_apps=nodejs_v24` installs/enables it automatically); no Node is bundled. npm/npx come from that dependency and are used in read-only shims under the app data directory's `node-shims/` only when the resolved tools and parent paths are not writable by ordinary users. fnOS global configuration is unchanged.
+- The runtime depends on the App Center `nodejs_v24` app (`install_dep_apps=nodejs_v24` installs/enables it automatically); no Node is bundled. Following the official fnOS approach, `/var/apps/nodejs_v24/target/bin` is placed first in `PATH` so `node`/`npm`/`npx` come from that dependency. fnOS global configuration is unchanged.
 - The app runs with `run-as: package`, without root or cgroup privileges; stopping uses managed instance process groups instead of global process matching. Multiple instances incur additional resource costs.
 - This architecture has not been validated on a real fnOS device. Trusted UID headers, permission defaults, platform target symlinks, package-mode permission mapping, long-connection timeouts and iframe login still need device testing; see `TROUBLESHOOTING.md` (Chinese).
 

@@ -64,11 +64,21 @@ async function browser(uid, stores) {
       async delete(request) { deleted.push(request.url); },
     }; } },
     async fetch(input, options = {}) {
+      // Chromium/Edge fail POST/PUT fetches carrying a Request body stream with
+      // ERR_ALPN_NEGOTIATION_FAILED; the bootstrap must pass a plain URL + body.
+      if ((input instanceof Request && input.body) || options.body instanceof ReadableStream) {
+        throw new TypeError('Failed to fetch');
+      }
       const request = input instanceof Request ? new Request(input, options) : new Request(new URL(input, context.location.href), options);
       network.push(request);
       if (request.url.endsWith('/__fnos/user')) {
         const expected = request.headers.get('X-CodeBuddy-User');
         return new Response(JSON.stringify({ uid: trusted, username: 'test' }), { status: expected && expected !== trusted ? 409 : 200 });
+      }
+      if (request.url.endsWith('/__fnos/ws-token')) {
+        const expected = request.headers.get('X-CodeBuddy-User');
+        if (expected && expected !== trusted) return new Response('{}', { status: 409 });
+        return new Response(JSON.stringify({ token: 'a'.repeat(64) }), { status: 200 });
       }
       if (/\/null-(204|205|304)$/.test(request.url)) return new Response(null, { status: Number(request.url.slice(-3)) });
       if (request.url.endsWith('/events')) {
@@ -113,6 +123,27 @@ async function browser(uid, stores) {
   assert.equal(api.url, 'http://nas.local' + prefix + '/api/v1/jobs');
   assert.equal(api.headers.get('X-CodeBuddy-User'), uid);
   assert.equal(api.cache, 'no-store');
+  const posted = await context.fetch('/api/v1/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CodeBuddy-User': 'spoof' },
+    body: '{"job":"a"}',
+  });
+  assert.equal(await posted.text(), 'ok');
+  const post = network.find(request => request.url.endsWith('/api/v1/jobs') && request.method === 'POST');
+  assert.equal(post.headers.get('X-CodeBuddy-User'), uid);
+  assert.equal(post.headers.get('Content-Type'), 'application/json');
+  assert.equal(await post.text(), '{"job":"a"}');
+  const sentRequest = new Request('http://nas.local' + prefix + '/api/v1/jobs', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'text/plain' },
+    body: 'request-body',
+  });
+  const putResponse = await context.fetch(sentRequest);
+  assert.equal(await putResponse.text(), 'ok');
+  const put = network.find(request => request.url.endsWith('/api/v1/jobs') && request.method === 'PUT');
+  assert.equal(put.headers.get('X-CodeBuddy-User'), uid);
+  assert.equal(put.headers.get('Content-Type'), 'text/plain');
+  assert.equal(await put.text(), 'request-body');
   for (const status of [204, 205, 304]) {
     const empty = await context.fetch(prefix + '/null-' + status);
     assert.equal(empty.status, status); assert.equal(empty.body, null);
@@ -123,6 +154,7 @@ async function browser(uid, stores) {
   assert.equal(xhr.headers['X-CodeBuddy-User'], uid); assert.ok(xhr.sent);
   const ws = new context.WebSocket('ws://nas.local/api/v1/ws?__fnos_uid=spoof');
   assert.equal(new URL(ws.url).searchParams.get('__fnos_uid'), uid);
+  assert.match(new URL(ws.url).searchParams.get('__fnos_ws_token'), /^[0-9a-f]{64}$/);
   assert.equal(new URL(ws.url).pathname, prefix + '/api/v1/ws');
   const eventSource = new context.EventSource('http://nas.local/api/v1/events');
   assert.equal(new URL(eventSource.url).searchParams.get('__fnos_uid'), uid);

@@ -39,7 +39,8 @@ cb_resolve_paths() {
     REAL_APP_DIR="${APP_ROOT_DIR}"
     DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
     NODE_RUNTIME_APP_DIR="/var/apps/nodejs_v24/target"
-    NODE_RUNTIME_BIN="${NODE_RUNTIME_APP_DIR}/bin/node"
+    NODE_RUNTIME_BIN_DIR="${NODE_RUNTIME_APP_DIR}/bin"
+    NODE_RUNTIME_BIN="${NODE_RUNTIME_BIN_DIR}/node"
     NODE_BIN="$(readlink -f -- "$NODE_RUNTIME_BIN" 2>/dev/null || true)"
     [ -n "$NODE_BIN" ] || NODE_BIN="$NODE_RUNTIME_BIN"
     CB_BIN="${REAL_APP_DIR}/codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"
@@ -50,9 +51,8 @@ cb_resolve_paths() {
     CONTROL_SOCK="${DATA_DIR}/control.sock"
     PID_FILE="${DATA_DIR}/runtime/supervisor.pid"
     LOG="${DATA_DIR}/runtime/supervisor.log"
-    NODE_SHIM_DIR="${DATA_DIR}/node-shims"
     WIZARD_ENV="${DATA_DIR}/wizard.env"
-    export APP_NAME APP_DIR REAL_APP_DIR DATA_DIR NODE_RUNTIME_APP_DIR NODE_RUNTIME_BIN NODE_BIN CB_BIN SUPERVISOR_JS CB_PROXY_BOOTSTRAP CTL_JS SOCK CONTROL_SOCK PID_FILE LOG NODE_SHIM_DIR WIZARD_ENV
+    export APP_NAME APP_DIR REAL_APP_DIR DATA_DIR NODE_RUNTIME_APP_DIR NODE_RUNTIME_BIN_DIR NODE_RUNTIME_BIN NODE_BIN CB_BIN SUPERVISOR_JS CB_PROXY_BOOTSTRAP CTL_JS SOCK CONTROL_SOCK PID_FILE LOG WIZARD_ENV
 }
 
 cb_secure_alias_chain() {
@@ -145,7 +145,6 @@ cb_prepare_data() {
     CONTROL_SOCK="${DATA_DIR}/control.sock"
     PID_FILE="${DATA_DIR}/runtime/supervisor.pid"
     LOG="${DATA_DIR}/runtime/supervisor.log"
-    NODE_SHIM_DIR="${DATA_DIR}/node-shims"
     WIZARD_ENV="${DATA_DIR}/wizard.env"
     mkdir -p -- "$DATA_DIR" || return 1
     [ ! -L "$DATA_DIR" ] && [ -d "$DATA_DIR" ] && [ "$(stat -c %u -- "$DATA_DIR")" = "$uid" ] || return 1
@@ -166,7 +165,7 @@ cb_prepare_data() {
     if [ -e "$PID_FILE" ] || [ -L "$PID_FILE" ]; then
         cb_secure_file "$PID_FILE" && [ "$(stat -c %u -- "$PID_FILE")" = "$uid" ] || return 1
     fi
-    export DATA_DIR CONTROL_SOCK PID_FILE LOG NODE_SHIM_DIR WIZARD_ENV
+    export DATA_DIR CONTROL_SOCK PID_FILE LOG WIZARD_ENV
 }
 
 # 比较形如 <major>.<minor>.<patch>[-<revision>] 的包版本（忽略可选的 v 前缀）。
@@ -195,35 +194,6 @@ cb_log() {
     (umask 077; printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOG")
 }
 
-cb_ensure_node_shims() {
-    [ ! -L "$NODE_SHIM_DIR" ] || return 1
-    if [ -e "$NODE_SHIM_DIR" ]; then
-        [ -d "$NODE_SHIM_DIR" ] && [ "$(stat -c %u -- "$NODE_SHIM_DIR")" = "$(id -u)" ] || return 1
-        cb_secure_chain "$NODE_SHIM_DIR" || return 1
-    fi
-    mkdir -p -- "$NODE_SHIM_DIR" && [ "$(stat -c %u -- "$NODE_SHIM_DIR")" = "$(id -u)" ] || return 1
-    chmod 0755 -- "$NODE_SHIM_DIR" || return 1
-    local tool file candidate resolved
-    for tool in node npm npx; do
-        candidate="$NODE_BIN"
-        if [ "$tool" != node ]; then
-            candidate=""
-            for file in "/var/apps/nodejs_v24/target/bin/$tool" "/usr/bin/$tool" "/usr/local/bin/$tool"; do
-                [ -x "$file" ] || continue
-                resolved="$(readlink -f -- "$file")" || continue
-                cb_secure_file "$resolved" || continue
-                candidate="$resolved"; break
-            done
-            [ -n "$candidate" ] || continue
-        fi
-        file="$NODE_SHIM_DIR/$tool"
-        if [ -e "$file" ] || [ -L "$file" ]; then cb_secure_file "$file" || return 1; fi
-        rm -f -- "$file" || return 1
-        (umask 022; printf '#!/bin/bash\nexec %q "$@"\n' "$candidate" > "$file") || return 1
-        chmod 0555 -- "$file" || return 1
-    done
-}
-
 cb_load_settings() {
     local perm="${wizard_permission_mode:-}" days="${wizard_retention_days:-}" registry="${wizard_npm_registry:-}"
     if [ -e "$WIZARD_ENV" ] || [ -L "$WIZARD_ENV" ]; then
@@ -246,7 +216,19 @@ cb_load_settings() {
     tmp="$(mktemp "${DATA_DIR}/.wizard.XXXXXX")" || return 1
     printf 'permission_mode=%s\nretention_days=%s\nnpm_registry=%s\n' "$perm" "$days" "$registry" > "$tmp" || return 1
     chmod 0600 -- "$tmp" && mv -f -- "$tmp" "$WIZARD_ENV" || return 1
-    export CB_PERM CB_RETENTION_DAYS CB_NPM_REGISTRY
+    local etc="${TRIM_PKGETC:-${DATA_DIR}/etc}"
+    [ ! -L "$etc" ] || return 1
+    [ -d "$etc" ] || mkdir -p -- "$etc" || return 1
+    [ -d "$etc" ] && [ ! -L "$etc" ] || return 1
+    NPMRC="${etc}/npmrc"
+    if [ -e "$NPMRC" ] || [ -L "$NPMRC" ]; then
+        [ ! -L "$NPMRC" ] && [ -f "$NPMRC" ] && [ "$(stat -c %h -- "$NPMRC")" = 1 ] \
+            && [ "$(stat -c %u -- "$NPMRC")" = "$(id -u)" ] || return 1
+    fi
+    tmp="$(mktemp "${etc}/.npmrc.XXXXXX")" || return 1
+    (umask 077; printf 'fund=false\nupdate-notifier=false\naudit=false\nregistry=%s\n' "$registry" > "$tmp") || return 1
+    chmod 0600 -- "$tmp" && mv -f -- "$tmp" "$NPMRC" || return 1
+    export CB_PERM CB_RETENTION_DAYS CB_NPM_REGISTRY NPMRC
 }
 
 cb_running() {

@@ -12,6 +12,28 @@
   let uid;
   let stopped = false;
   let checking;
+  // Pool of single-use WebSocket tokens. The upstream WebSocket constructor must be
+  // called synchronously from the wrapped constructor, so tokens are pre-fetched and
+  // popped synchronously; an async refill keeps the pool topped up.
+  const tokenPool = [];
+  const TOKEN_TARGET = 4;
+  let tokenRefilling = false;
+
+  function refillTokens() {
+    if (tokenRefilling) return;
+    tokenRefilling = true;
+    (async () => {
+      while (!stopped && tokenPool.length < TOKEN_TARGET) {
+        active();
+        const response = await nativeFetch(prefix + '/__fnos/ws-token', { cache: 'no-store', credentials: 'same-origin',
+          headers: uid ? { 'X-CodeBuddy-User': uid } : {} });
+        if (!response.ok) throw new Error('Token unavailable');
+        const payload = await response.json();
+        if (typeof payload.token !== 'string' || !/^[0-9a-f]{64}$/.test(payload.token)) throw new Error('Invalid token');
+        tokenPool.push(payload.token);
+      }
+    })().catch(() => { tokenPool.length = 0; }).finally(() => { tokenRefilling = false; });
+  }
 
   function stop() {
     if (stopped) return;
@@ -142,7 +164,26 @@
       if (request.signal.aborted) close();
       else request.signal.addEventListener('abort', close, { once: true });
       try {
-        const response = await nativeFetch(new Request(url.href, request), { headers, cache: 'no-store', signal: controller.signal });
+        // Passing a Request with a body stream (or using a Request as RequestInit) breaks
+        // Chromium/Edge POST/PUT fetches with ERR_ALPN_NEGOTIATION_FAILED. Materialize the
+        // body and call the native fetch with a plain URL + RequestInit instead.
+        const requestBody = request.body ? await request.arrayBuffer() : undefined;
+        active();
+        const init = {
+          method: request.method,
+          headers,
+          body: requestBody,
+          cache: 'no-store',
+          signal: controller.signal,
+          credentials: request.credentials,
+          mode: request.mode,
+          redirect: request.redirect,
+          referrerPolicy: request.referrerPolicy,
+          integrity: request.integrity,
+          keepalive: request.keepalive,
+        };
+        if (request.referrer && request.referrer !== 'about:client') init.referrer = request.referrer;
+        const response = await nativeFetch(url.href, init);
         active();
         if (response.status === 409 || response.status === 403) { stop(); throw new Error('Identity rejected'); }
         if (!response.body) { connections.delete(close); return response; }
@@ -199,7 +240,13 @@
     window.WebSocket = class extends NativeWS {
       constructor(input, protocols) {
         const url = appURL(input);
-        if (url) { active(); url.searchParams.set('__fnos_uid', uid); }
+        if (url) {
+          active();
+          url.searchParams.set('__fnos_uid', uid);
+          const token = tokenPool.shift();
+          if (token) url.searchParams.set('__fnos_ws_token', token);
+          refillTokens();
+        }
         super(url ? url.href : input, protocols);
         if (url) {
           const close = () => this.close();
@@ -230,8 +277,8 @@
         close() { if (this.fnosClose) connections.delete(this.fnosClose); return super.close(); }
       };
     }
-    window.addEventListener('focus', () => { if (!stopped) checkIdentity().catch(() => {}); });
-    window.addEventListener('online', () => { if (!stopped) checkIdentity().catch(() => {}); });
+    window.addEventListener('focus', () => { if (!stopped) { checkIdentity().catch(() => {}); refillTokens(); } });
+    window.addEventListener('online', () => { if (!stopped) { checkIdentity().catch(() => {}); refillTokens(); } });
     document.addEventListener('visibilitychange', () => { if (!stopped && document.visibilityState === 'visible') checkIdentity().catch(() => {}); });
     window.addEventListener('pagehide', () => { for (const close of connections) close(); connections.clear(); });
   }
@@ -241,6 +288,7 @@
     installStorage();
     await disableSensitiveDatabase();
     installNetwork();
+    refillTokens();
     if (!entry) throw new Error('Missing application module');
     const moduleURL = new URL(entry, location.href);
     if (moduleURL.pathname.startsWith('/assets/')) moduleURL.pathname = prefix + moduleURL.pathname;

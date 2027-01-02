@@ -19,7 +19,7 @@ start() {
         if kill -0 "$old_pid" 2>/dev/null; then fail "PID 不属于本应用 supervisor，拒绝覆盖"; return 1; fi
     fi
     [ ! -e "$CONTROL_SOCK" ] && [ ! -L "$CONTROL_SOCK" ] || { fail "存在旧控制 socket，请检查 supervisor 状态"; return 1; }
-    cb_load_settings && cb_ensure_node_shims || { fail "无法安全准备应用设置或 Node shim"; return 1; }
+    cb_load_settings || { fail "无法安全准备应用设置或 npm 配置"; return 1; }
     cb_log "=== start supervisor (app=${REAL_APP_DIR}, user=$(id -un)) ===" || return 1
     cd "$REAL_APP_DIR" || return 1
     local detach=()
@@ -28,9 +28,9 @@ start() {
     nohup "${detach[@]}" env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
         GW_SOCK="$SOCK" CB_CONTROL_SOCK="$CONTROL_SOCK" CB_DATA_DIR="$DATA_DIR" \
         CB_BIN="$CB_BIN" CB_BASE_PATH=/app/codebuddy CB_LOG="$LOG" \
-        CB_NODE_BIN="$NODE_BIN" CB_NODE_SHIM_DIR="$NODE_SHIM_DIR" \
+        CB_NODE_BIN="$NODE_BIN" CB_NODE_BIN_DIR="$NODE_RUNTIME_BIN_DIR" \
         CB_PACKAGE_GROUP_GID="${CB_PKG_GID:-}" \
-        CB_PERM="$CB_PERM" CB_RETENTION_DAYS="$CB_RETENTION_DAYS" CB_NPM_REGISTRY="$CB_NPM_REGISTRY" \
+        CB_PERM="$CB_PERM" CB_RETENTION_DAYS="$CB_RETENTION_DAYS" CB_NPM_REGISTRY="$CB_NPM_REGISTRY" CB_NPMRC="$NPMRC" \
         CB_PROXY_BOOTSTRAP="$CB_PROXY_BOOTSTRAP" \
         CB_ALLOWED_ORIGINS="${CB_ALLOWED_ORIGINS:-}" \
         "$NODE_BIN" "$SUPERVISOR_JS" >> "$LOG" 2>&1 < /dev/null &

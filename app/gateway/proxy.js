@@ -5,6 +5,7 @@ const http = require('node:http');
 const net = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const cfg = {
   prefix: process.env.CB_BASE_PATH || '/app/codebuddy',
@@ -13,6 +14,14 @@ const cfg = {
 const bootstrap = fs.readFileSync(path.join(__dirname, 'user-bootstrap.js'));
 const pending = new Map();
 const sockets = new Set();
+// Single-use WebSocket tokens minted by the token endpoint. The fnOS gateway (and
+// the App's embedded WebView proxy) rewrites Host/Origin on WebSocket upgrades, so
+// same-origin cannot be proven from those headers; a token obtained over an already
+// authenticated, same-origin HTTP request proves the caller owns the session instead.
+// Tokens are short-lived, single-use, bound to the requesting UID, and kept in memory.
+const WS_TOKEN_TTL_MS = 5 * 60 * 1000;
+const WS_TOKEN_MAX = 512;
+const wsTokens = new Map(); // token -> { uid, expires }
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
 let sequence = 0;
 let listener;
@@ -88,10 +97,23 @@ async function ensure(uid, connect = false) {
   return result;
 }
 
-function isFnConnectOrigin(o) {
-  if (o.protocol !== 'https:') return false;
-  const h = o.hostname.toLowerCase();
-  return h === 'fnos.net' || h.endsWith('.fnos.net') || h === '5ddd.com' || h.endsWith('.5ddd.com');
+function issueWsToken(uid) {
+  const now = Date.now();
+  for (const [token, entry] of wsTokens) if (entry.expires <= now) wsTokens.delete(token);
+  if (wsTokens.size >= WS_TOKEN_MAX) {
+    let oldest = null;
+    for (const [token, entry] of wsTokens) if (!oldest || entry.expires < oldest.entry.expires) oldest = { token, entry };
+    wsTokens.delete(oldest.token);
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  wsTokens.set(token, { uid, expires: now + WS_TOKEN_TTL_MS });
+  return token;
+}
+function consumeWsToken(token) {
+  const entry = wsTokens.get(token);
+  if (!entry) return null;
+  wsTokens.delete(token);
+  return entry.expires > Date.now() ? entry.uid : null;
 }
 function sameOrigin(req) {
   const origin = req.headers.origin;
@@ -102,11 +124,10 @@ function sameOrigin(req) {
   if (site === 'cross-site' || site === 'same-site') return false;
   if (site === 'same-origin') return true;
   try {
-    const h = new URL(`http://${req.headers.host || ''}`);
-    if (h.hostname.toLowerCase() !== o.hostname.toLowerCase()) {
-      if (cfg.allowedOrigins.has(o.origin.toLowerCase())) return true;
-      return String(req.headers.upgrade || '').toLowerCase() === 'websocket' && isFnConnectOrigin(o);
-    }
+      const h = new URL(`http://${req.headers.host || ''}`);
+      if (h.hostname.toLowerCase() !== o.hostname.toLowerCase()) {
+        return cfg.allowedOrigins.has(o.origin.toLowerCase());
+      }
     if (!h.port) return true;
     return (o.port || (o.protocol === 'https:' ? '443' : '80')) === h.port;
   } catch { return false; }
@@ -163,6 +184,9 @@ async function handle(req, res) {
   if (!uid) return deny(res, 403, 'Valid gateway identity required');
   if (!sameOrigin(req)) return deny(res, 403, 'cross-origin request rejected');
   if (!expectedMatches(req, uid)) return deny(res, 409, 'User changed; refresh this page');
+  if (pathname === `${cfg.prefix}/__fnos/ws-token`) {
+    return json(res, 200, { token: issueWsToken(uid) });
+  }
   const businessPath = decodeURIComponent(pathname).replace(/\/{2,}/g, '/');
   const query = new URL(req.url, 'http://localhost').searchParams;
   const eventStream = req.method === 'GET' && /(?:^|,)\s*text\/event-stream(?:\s*;|\s*,|\s*$)/i.test(req.headers.accept || '')
@@ -202,6 +226,7 @@ function upstreamHttpPath(url) {
 function upstreamUpgradePath(url) {
   const parsed = new URL(url, 'http://localhost');
   parsed.searchParams.delete('__fnos_uid');
+  parsed.searchParams.delete('__fnos_ws_token');
   const pathname = parsed.pathname.slice(cfg.prefix.length) || '/';
   return pathname + parsed.search;
 }
@@ -212,9 +237,13 @@ async function upgrade(req, socket, head) {
   const reject = code => socket.end(`HTTP/1.1 ${code} ${code === 409 ? 'Conflict' : code === 503 ? 'Service Unavailable' : code === 404 ? 'Not Found' : 'Forbidden'}\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n`);
   if (!requestPath(req)) return reject(404);
   const uid = trustedUid(req);
-  if (!uid || !sameOrigin(req)) return reject(403);
-  if (!expectedMatches(req, uid)
-      || new URL(req.url, 'http://localhost').searchParams.getAll('__fnos_uid').length !== 1) return reject(409);
+  if (!uid) return reject(403);
+  // WebSocket upgrades are authenticated solely by a single-use token minted over an
+  // already authenticated same-origin HTTP request; the gateway rewrites Host/Origin,
+  // so Origin/Host comparison cannot prove same-origin here (fail-closed).
+  const params = new URL(req.url, 'http://localhost').searchParams;
+  if (params.getAll('__fnos_uid').length !== 1 || params.get('__fnos_uid') !== uid) return reject(409);
+  if (consumeWsToken(params.get('__fnos_ws_token')) !== uid) return reject(403);
   const result = await ensure(uid, true);
   if (socket.destroyed) { if (result.socket) result.socket.destroy(); return; }
   if (!result.ok) return reject(result.status);

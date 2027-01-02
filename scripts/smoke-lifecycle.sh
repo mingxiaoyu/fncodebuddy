@@ -30,6 +30,7 @@ bash "$CMD/main" status || fail 'install did not start supervisor'
 [ "$(stat -c %a "$CONTROL")" = 600 ] || fail 'control socket permissions'
 [ "$(stat -c %a "$TMP/var/runtime")" = 700 ] || fail 'runtime permissions'
 [ -f "$TMP/var/home/keep.txt" ] && [ ! -f "$TMP/var/home/.npmrc" ] || fail 'legacy HOME modified'
+grep -qx 'registry=https://registry.npmmirror.com/' "$TMP/var/etc/npmrc" || fail 'shared npmrc'
 [ -f "$TMP/share/codebuddy/workspace/keep.txt" ] || fail 'legacy workspace modified'
 PID="$(cat "$TMP/var/runtime/supervisor.pid")"
 tr '\0' '\n' < "/proc/$PID/environ" > "$TMP/environment"
@@ -37,6 +38,7 @@ for key in HOME GW_PW_FILE CB_PORT CB_ADD_DIRS NODE_OPTIONS NODE_PATH; do
     if grep -q "^$key=" "$TMP/environment"; then fail "shared/injected env $key"; fi
 done
 grep -Fxq "CB_DATA_DIR=$TMP/var" "$TMP/environment" || fail 'data env'
+grep -Fxq "CB_NPMRC=$TMP/var/etc/npmrc" "$TMP/environment" || fail 'npmrc env'
 grep -Fxq 'CB_PERM=acceptEdits' "$TMP/environment" || fail 'permission env'
 bash "$CMD/main" start | grep -q 'already running' || fail 'idempotence'
 "$NODE" -e 'process.title="codebuddy --serve unrelated"; setInterval(()=>{},1000)' &

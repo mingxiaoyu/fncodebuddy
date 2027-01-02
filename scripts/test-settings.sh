@@ -4,8 +4,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
-mkdir -p "$TMP/app" "$TMP/var"
-export TRIM_APPNAME=codebuddy TRIM_APPDEST="$TMP/app" TRIM_PKGVAR="$TMP/var"
+mkdir -p "$TMP/app" "$TMP/var" "$TMP/etc"
+export TRIM_APPNAME=codebuddy TRIM_APPDEST="$TMP/app" TRIM_PKGVAR="$TMP/var" TRIM_PKGETC="$TMP/etc"
 . "$ROOT/cmd/_lib.sh"
 cb_resolve_paths
 unset wizard_permission_mode wizard_retention_days wizard_npm_registry
@@ -18,12 +18,15 @@ cb_load_settings
 unset wizard_npm_registry
 cb_load_settings
 [ "$CB_NPM_REGISTRY" = https://registry.npmmirror.com/ ] || fail "registry persistence"
+[ "$NPMRC" = "$TMP/etc/npmrc" ] || fail "npmrc path"
+grep -qx 'registry=https://registry.npmmirror.com/' "$NPMRC" || fail "npmrc registry"
 wizard_npm_registry=https://evil.example/npm/
 wizard_permission_mode='$(touch SHOULD_NOT_EXIST)'
 wizard_retention_days=invalid
 cb_load_settings
 [ "$CB_PERM" = acceptEdits ] && [ "$CB_RETENTION_DAYS" = 90 ] || fail "invalid settings accepted"
 [ "$CB_NPM_REGISTRY" = https://mirrors.cloud.tencent.com/npm/ ] || fail "invalid registry accepted"
+grep -qx 'registry=https://mirrors.cloud.tencent.com/npm/' "$NPMRC" || fail "invalid registry written to npmrc"
 [ ! -e SHOULD_NOT_EXIST ] || fail "configuration evaluated"
 printf 'keep\n' > "$TMP/external"
 rm "$WIZARD_ENV"

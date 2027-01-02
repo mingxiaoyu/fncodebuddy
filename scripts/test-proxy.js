@@ -129,23 +129,49 @@ async function main() {
       [{ host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'cross-site' }, 403],
       [{ host: 'localhost', origin: 'https://cb.example' }, 200],
     ]) assert.equal((await request(base + '/', { ...user('1000'), ...headers })).status, status);
-    async function websocket(uid, expected, extra = {}) {
+    async function websocket(uid, expected, extra = {}, token = null) {
       const socket = net.connect(port, '127.0.0.1');
       await once(socket, 'connect');
       const data = once(socket, 'data');
       let headers = `Host: nas.local:5666\r\nx-trim-userid: ${uid}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: bad\r\n`;
       for (const [key, value] of Object.entries(extra)) headers += `${key}: ${value}\r\n`;
-      socket.write(`GET ${base}/api/v1/ws?keep=1${expected === null ? '' : `&__fnos_uid=${expected}`} HTTP/1.1\r\n${headers}\r\n`);
+      const query = expected === null ? '' : `&__fnos_uid=${expected}`;
+      const tokenQuery = token ? `&__fnos_ws_token=${token}` : '';
+      socket.write(`GET ${base}/api/v1/ws?keep=1${query}${tokenQuery} HTTP/1.1\r\n${headers}\r\n`);
       const [response] = await data;
       return { socket, response: response.toString() };
     }
+    async function wsToken(uid) {
+      const r = await request(base + '/__fnos/ws-token', user(uid));
+      assert.equal(r.status, 200);
+      return JSON.parse(r.body).token;
+    }
     for (const uid of ['1000', '1001']) {
-      const ws = await websocket(uid, uid, { Host: 'localhost', Origin: 'https://demo.fnos.net' });
+      const token = await wsToken(uid);
+      const ws = await websocket(uid, uid, { Host: 'localhost', Origin: 'https://demo.fnos.net', 'Sec-Fetch-Site': 'cross-site' }, token);
       assert.match(ws.response, /^HTTP\/1.1 101/); assert.match(ws.response, new RegExp(`X-Test-User: ${uid}`));
       ws.socket.destroy();
     }
+    // A token is single-use: replaying it must fail.
+    const replayToken = await wsToken('1000');
+    const wsReplay = await websocket('1000', '1000', {}, replayToken);
+    assert.match(wsReplay.response, /^HTTP\/1.1 101/); wsReplay.socket.destroy();
+    const wsReplay2 = await websocket('1000', '1000', {}, replayToken);
+    assert.match(wsReplay2.response, /^HTTP\/1.1 403/); wsReplay2.socket.destroy();
+    // A token is UID-bound.
+    const otherToken = await wsToken('1001');
+    const wsMismatch = await websocket('1000', '1000', {}, otherToken);
+    assert.match(wsMismatch.response, /^HTTP\/1.1 403/); wsMismatch.socket.destroy();
+    // Missing / invalid token is rejected (fail-closed), regardless of a trusted Origin.
+    const wsMissing = await websocket('1000', '1000', { Origin: 'https://demo.fnos.net' });
+    assert.match(wsMissing.response, /^HTTP\/1.1 403/); wsMissing.socket.destroy();
+    const wsBad = await websocket('1000', '1000', {}, 'deadbeef');
+    assert.match(wsBad.response, /^HTTP\/1.1 403/); wsBad.socket.destroy();
+    // Token endpoint requires a valid gateway identity.
+    assert.equal((await request(base + '/__fnos/ws-token', {})).status, 403);
+    assert.equal((await request(base + '/__fnos/ws-token', { ...user('1000'), origin: 'https://evil.example' })).status, 403);
     noHandle = true;
-    const unauthenticatedHandle = await websocket('1000', '1000'); assert.match(unauthenticatedHandle.response, /^HTTP\/1.1 503/); unauthenticatedHandle.socket.destroy();
+    const unauthenticatedHandle = await websocket('1000', '1000', {}, await wsToken('1000')); assert.match(unauthenticatedHandle.response, /^HTTP\/1.1 503/); unauthenticatedHandle.socket.destroy();
     assert.equal(attackerConnections, 0); noHandle = false;
     const missing = await websocket('1000', null); assert.match(missing.response, /^HTTP\/1.1 409/); missing.socket.destroy();
     const wrong = await websocket('1000', '1001'); assert.match(wrong.response, /^HTTP\/1.1 409/); wrong.socket.destroy();
@@ -154,7 +180,8 @@ async function main() {
     reset.on('error', () => {});
     await once(reset, 'connect');
     const resetClosed = new Promise(resolve => reset.once('close', resolve));
-    reset.write(`GET ${base}/api/v1/ws?keep=1&__fnos_uid=1000 HTTP/1.1\r\nHost: nas.local:5666\r\nx-trim-userid: 1000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nx-test-reset: 1\r\n\r\n`);
+    const resetToken = await wsToken('1000');
+    reset.write(`GET ${base}/api/v1/ws?keep=1&__fnos_uid=1000&__fnos_ws_token=${resetToken} HTTP/1.1\r\nHost: nas.local:5666\r\nx-trim-userid: 1000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nx-test-reset: 1\r\n\r\n`);
     await resetClosed;
     assert.equal((await request('/__fnos/health')).status, 200, 'upgrade socket errors during IPC must not crash the proxy');
     assert.equal((await request(base + '/api/v1/events?__fnos_uid=1001', { 'x-trim-userid': '1000', accept: 'text/event-stream' })).status, 409);
@@ -170,7 +197,7 @@ async function main() {
     }
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.ok(streams.every(s => !s.res.destroyed));
-    const liveWS = await websocket('1000', '1000');
+    const liveWS = await websocket('1000', '1000', {}, await wsToken('1000'));
     const closing = [liveWS.socket, ...streams.map(s => s.res)];
     const closed = closing.map(connection => new Promise(resolve => { connection.on('error', () => {}); connection.once('close', resolve); }));
     const exit = once(child, 'exit'); child.kill('SIGTERM'); await exit;

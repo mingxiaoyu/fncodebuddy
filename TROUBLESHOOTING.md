@@ -11,7 +11,7 @@
 | 提示身份无效或 403 | 确认 fnOS 网关提供可信 UID/管理员身份，UID 对应可用 NAS 系统账号，非 root/包账号。检查同源校验与浏览器控制台，不要手工伪造管理员或 UID 头 |
 | 看不到旧登录/历史 | 新实例按 NAS UID 独立登录；旧共享 HOME/会话原位保留，不分配、不迁移、不删除也不改动；卸载时选择删除全部数据会一并清理 |
 | 默认目录或 skills 不同 | 默认目录为 `users/<uid>/workspace`，全局登录/设置/skills 随 `users/<uid>/home`；项目 skills 随所选项目。外部目录实际访问权限取决于包账号 `codebuddy` 的系统权限和 ACL，不是额外授权，也不等同于发起请求的 NAS 用户权限 |
-| npm/npx 不可用或超时 | 通过安装/应用设置选择镜像。包账号只保存 `wizard.env`，实例注入 registry；不再写旧 HOME 的 `.npmrc`。npm/npx 由依赖应用 `nodejs_v24` 提供，需文件及父链不可被普通用户写入；确认依赖已安装并启用 |
+| npm/npx 不可用或超时 | 通过安装/应用设置选择镜像。包账号保存 `wizard.env` 并生成共享的 `${TRIM_PKGETC}/npmrc`，各实例由 `NPM_CONFIG_USERCONFIG` 指定，`cache`、`prefix` 在实例目录内；不再写旧 HOME 的 `.npmrc`。npm/npx 由依赖应用 `nodejs_v24` 提供，需文件及父链不可被普通用户写入；确认依赖已安装并启用 |
 | 关闭网页后任务等待 | `default`/`acceptEdits` 需要批准的操作会等待；可用后台任务。`auto` 有额外模型评估开销，`bypassPermissions` 高危 |
 | 多人使用资源增长 | 每个 UID 有独立 CLI、端口和实例状态；规划 NAS 内存/进程和模型额度，不保证多用户资源成本等同单实例 |
 | 停止超时或 PID 身份不符 | main 仅停止严格验证的本应用包账号 supervisor；超时保留 PID/socket 并报告失败，不误杀其它 CLI。检查日志和受管实例进程组后由管理员处理 |

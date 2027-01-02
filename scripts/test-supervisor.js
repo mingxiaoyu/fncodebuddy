@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { validUid, parseGid, trustedStat, prepareUser, instanceEnv, peerInode } = require('../app/gateway/supervisor.js');
+const { validUid, parseGid, parseAccount, trustedStat, prepareUser, instanceEnv, peerInode } = require('../app/gateway/supervisor.js');
 const { cliEnvironment, args } = require('../app/gateway/user-launch.js');
 
 test('gateway UID is canonical, non-root and within uid_t range', () => {
@@ -13,6 +13,21 @@ test('gateway UID is canonical, non-root and within uid_t range', () => {
   for (const uid of ['', '0', '00', '01000', '-1', '1.0', '1e3', '1000,1001', ' 1000', '1000 ', '4294967295', '99999999999', 1000, null]) {
     assert.equal(validUid(uid), false, String(uid));
   }
+});
+
+test('fnOS accounts with nologin shells remain eligible when UID >= UID_MIN', () => {
+  const record = 'alice:x:1001:1001::/home/alice:/usr/sbin/nologin';
+  assert.deepEqual(parseAccount(record, '1001', 1000), { uid: '1001', username: 'alice', gid: 1001, home: '/home/alice' });
+  assert.deepEqual(parseAccount('bob:x:1002:1002::/home/bob:/bin/false', '1002', 1000).username, 'bob');
+  for (const [rec, uid, min] of [
+    ['alice:x:999:1001::/home/alice:/usr/sbin/nologin', '999', 1000],
+    ['alice:x:1001:0::/home/alice:/usr/sbin/nologin', '1001', 1000],
+    ['alice:x:1002:1001::/home/alice:/usr/sbin/nologin', '1001', 1000],
+    ['alice:x:1001:1001::relative:/usr/sbin/nologin', '1001', 1000],
+    ['alice:x:1001:1001::/home/alice:', '1001', 1000],
+    ['bad name:x:1001:1001::/home/alice:/usr/sbin/nologin', '1001', 1000],
+  ]) assert.throws(() => parseAccount(rec, uid, min), /eligible fnOS user/);
+  assert.throws(() => parseAccount('alice:x:1001:1001:/home/alice:/usr/sbin/nologin', '1001', 1000), /invalid system account record/);
 });
 
 test('package group and platform tree permissions match fnOS ownership', () => {
@@ -44,7 +59,7 @@ test('instance and CLI environments do not inherit platform or Node injection se
   try {
     Object.assign(process.env, { TRIM_API_TOKEN: 'platform-secret', NODE_OPTIONS: '--require evil.js', NODE_PATH: '/evil',
       LD_PRELOAD: '/evil.so', GW_PW_FILE: '/old/shared/password', CODEBUDDY_API_KEY: 'other-user-key' });
-    const cfg = { shim: '/app/bin', bin: '/app/codebuddy', prefix: '/app/codebuddy',
+    const cfg = { nodeBinDir: '/var/apps/nodejs_v24/target/bin', bin: '/app/codebuddy', prefix: '/app/codebuddy', npmrc: '/etc/codebuddy/npmrc',
       perm: 'acceptEdits', retention: 90, registry: 'https://registry.npmjs.org/', sandbox: false };
     const a = instanceEnv(cfg, { uid: '1000', gid: 1000, username: 'alice' }, '/var/users/1000', 19001, 'password-a');
     const b = instanceEnv(cfg, { uid: '1001', gid: 1001, username: 'bob' }, '/var/users/1001', 19002, 'password-b');
@@ -53,6 +68,16 @@ test('instance and CLI environments do not inherit platform or Node injection se
       for (const key of ['TRIM_API_TOKEN', 'NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'GW_PW_FILE', 'CODEBUDDY_API_KEY']) assert.equal(key in env, false, key);
     }
     assert.equal(child.HOME, path.join('/var/users/1000', 'home'));
+    assert.equal(child.NPM_CONFIG_USERCONFIG, '/etc/codebuddy/npmrc');
+    assert.equal(a.CB_NPMRC, '/etc/codebuddy/npmrc');
+    assert.equal(a.CB_NODE_BIN_DIR, '/var/apps/nodejs_v24/target/bin');
+    assert.equal(a.PATH.split(':')[0], '/var/apps/nodejs_v24/target/bin');
+    assert.equal(child.PATH.split(':')[0], '/var/apps/nodejs_v24/target/bin');
+    assert.equal(child.CODEBUDDY_SHELL_PREPEND_PATH.split(':')[0], '/var/apps/nodejs_v24/target/bin');
+    assert.equal(child.PATH.split(':')[1], path.join('/var/users/1000', 'npm-global', 'bin'));
+    assert.equal(child.NPM_CONFIG_CACHE, path.join('/var/users/1000', 'cache', 'npm'));
+    assert.equal(child.NPM_CONFIG_PREFIX, path.join('/var/users/1000', 'npm-global'));
+    assert.ok(child.PATH.split(':').includes(path.join('/var/users/1000', 'npm-global', 'bin')));
     assert.equal(child.CODEBUDDY_CONFIG_DIR, path.join(child.HOME, '.codebuddy'));
     assert.ok(child.CODEBUDDY_AUTH_FILE_PATH.startsWith(child.HOME + path.sep));
     assert.equal(child.TMPDIR, path.join('/var/users/1000', 'tmp'));

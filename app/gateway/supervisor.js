@@ -79,16 +79,29 @@ function prepareUser(root, account) {
 }
 
 function instanceEnv(cfg, account, container, port, password) {
+  const nodeBinDir = cfg.nodeBinDir || path.dirname(process.execPath);
   return {
-    PATH: [cfg.shim, path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean).join(':'),
+    PATH: [nodeBinDir, '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean).join(':'),
     LANG: 'C.UTF-8', TERM: 'xterm-256color',
     CB_RUN_USERNAME: account.username,
     CB_INSTANCE_ROOT: container,
     CB_BIN: cfg.bin, CB_PORT: String(port), CB_BASE_PATH: cfg.prefix,
-    CB_PERM: cfg.perm, CB_RETENTION_DAYS: String(cfg.retention), CB_NPM_REGISTRY: cfg.registry,
-    CB_NODE_SHIM_DIR: cfg.shim || '', CB_SANDBOX: cfg.sandbox ? '1' : '0',
+    CB_PERM: cfg.perm, CB_RETENTION_DAYS: String(cfg.retention), CB_NPM_REGISTRY: cfg.registry, CB_NPMRC: cfg.npmrc,
+    CB_NODE_BIN_DIR: nodeBinDir, CB_SANDBOX: cfg.sandbox ? '1' : '0',
     CODEBUDDY_GATEWAY_PASSWORD: password,
   };
+}
+
+function parseAccount(record, uid, minimum) {
+  const fields = String(record).split(':');
+  if (fields.length !== 7) throw new Error('invalid system account record');
+  const [username, , id, group, , home, shell] = fields;
+  // fnOS regular users usually have /usr/sbin/nologin (e.g. when SSH is not enabled).
+  // The shell field is not used to run anything; eligibility is determined by UID_MIN.
+  if (!minimum || id !== uid || Number(uid) < minimum || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?$/.test(username)
+      || !/^[0-9]+$/.test(group) || Number(group) >= 4294967295 || Number(group) === 0
+      || !path.isAbsolute(home) || !shell) throw new Error('not an eligible fnOS user');
+  return { uid, username, gid: Number(group), home };
 }
 
 async function lookup(uid) {
@@ -96,13 +109,9 @@ async function lookup(uid) {
   const { stdout } = await exec('/usr/bin/getent', ['passwd', uid], { timeout: 5000, maxBuffer: 8192, env: { PATH: '/usr/bin:/bin', LANG: 'C' } });
   const records = stdout.trim().split('\n');
   if (records.length !== 1) throw new Error('ambiguous system account');
-  const [username, , id, group, , home, shell] = records[0].split(':');
   const limits = fs.readFileSync('/etc/login.defs', 'utf8');
   const minimum = Number((limits.match(/^\s*UID_MIN\s+(\d+)/m) || [])[1]);
-  if (!minimum || id !== uid || Number(uid) < minimum || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?$/.test(username)
-      || !/^[0-9]+$/.test(group) || Number(group) >= 4294967295 || Number(group) === 0
-      || !path.isAbsolute(home) || !shell || /(?:nologin|false)$/.test(shell)) throw new Error('not an eligible fnOS user');
-  return { uid, username, gid: Number(group), home };
+  return parseAccount(records[0], uid, minimum);
 }
 
 async function freePort() {
@@ -206,7 +215,10 @@ class Supervisor {
 
   async ensure(uid) {
     if (this.stopping) throw Object.assign(new Error('application stopping'), { status: 503 });
-    const account = await lookup(uid).catch(() => { throw Object.assign(new Error('invalid fnOS user'), { status: 403 }); });
+    const account = await lookup(uid).catch((error) => {
+      console.error(`user uid=${uid} rejected: ${error.message}`);
+      throw Object.assign(new Error('invalid fnOS user'), { status: 403 });
+    });
     if (this.stopping) throw Object.assign(new Error('application stopping'), { status: 503 });
     if (uid === String(this.cfg.packageUid) || account.username === this.cfg.packageName) throw Object.assign(new Error('invalid fnOS user'), { status: 403 });
     let instance = this.instances.get(uid);
@@ -329,8 +341,9 @@ class Supervisor {
     if (MY_UID <= 0) throw new Error('package user required');
     protectedPath(process.execPath);
     protectedPath(this.cfg.bin);
+    protectedPath(this.cfg.npmrc);
     for (const file of ['supervisor.js', 'proxy-bootstrap.js', 'proxy.js', 'user-launch.js']) protectedPath(path.join(__dirname, file));
-    if (this.cfg.shim) protectedPath(this.cfg.shim);
+    if (this.cfg.nodeBinDir) protectedPath(this.cfg.nodeBinDir);
     directory(this.cfg.users, 0o711);
     this.control = net.createServer((socket) => {
       socket.setTimeout(5000, () => socket.destroy());
@@ -412,14 +425,19 @@ async function main() {
     users: path.join(data, 'users'), socket: process.env.GW_SOCK, controlSocket: process.env.CB_CONTROL_SOCK,
     bin: process.env.CB_BIN, prefix: process.env.CB_BASE_PATH || '/app/codebuddy',
     packageName: fields[0], packageUid: fields[2], packageGid: accountGid,
-    shim: process.env.CB_NODE_SHIM_DIR || '', perm: process.env.CB_PERM || 'acceptEdits',
+    nodeBinDir: process.env.CB_NODE_BIN_DIR || '', npmrc: process.env.CB_NPMRC || '', perm: process.env.CB_PERM || 'acceptEdits',
     retention: Number(process.env.CB_RETENTION_DAYS || 90), registry: process.env.CB_NPM_REGISTRY || 'https://mirrors.cloud.tencent.com/npm/',
     allowedOrigins: process.env.CB_ALLOWED_ORIGINS || '',
     sandbox: process.env.CB_SANDBOX === '1', grace: Number(process.env.CB_STOP_GRACE_MS || 20000),
   };
-  if (!cfg.socket || !cfg.controlSocket || !cfg.bin || path.basename(cfg.socket) !== 'app.sock'
+  if (!cfg.socket || !cfg.controlSocket || !cfg.bin || !cfg.npmrc || !path.isAbsolute(cfg.npmrc) || path.basename(cfg.npmrc) !== 'npmrc'
+    || !cfg.nodeBinDir || !path.isAbsolute(cfg.nodeBinDir)
+    || path.basename(cfg.socket) !== 'app.sock'
     || cfg.controlSocket !== path.join(data, 'control.sock')) throw new Error('invalid supervisor configuration');
   cfg.socket = path.join(protectedPath(path.dirname(cfg.socket)), 'app.sock');
+  const npmrcStat = fs.lstatSync(cfg.npmrc);
+  if (!npmrcStat.isFile() || npmrcStat.isSymbolicLink()) throw new Error('invalid npmrc');
+  cfg.npmrc = protectedPath(cfg.npmrc);
   if (!['auto', 'acceptEdits', 'default', 'bypassPermissions'].includes(cfg.perm)) throw new Error('invalid permission mode');
   const supervisor = new Supervisor(cfg);
   try { await supervisor.run(); } catch (error) {
@@ -429,4 +447,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((error) => { console.error(`supervisor: ${error.message}`); process.exit(1); });
-module.exports = { validUid, parseGid, trustedStat, protectedPath, prepareUser, instanceEnv, peerInode };
+module.exports = { validUid, parseGid, parseAccount, trustedStat, protectedPath, prepareUser, instanceEnv, peerInode };

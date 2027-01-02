@@ -6,13 +6,16 @@ const { spawn } = require('node:child_process');
 
 function cliEnvironment(input) {
   const home = path.join(input.CB_INSTANCE_ROOT, 'home');
-  const dirs = [input.CB_NODE_SHIM_DIR, path.dirname(process.execPath)].filter(Boolean).join(':');
+  const nodeBinDir = input.CB_NODE_BIN_DIR || path.dirname(process.execPath);
+  const dirs = [nodeBinDir, path.join(input.CB_INSTANCE_ROOT, 'npm-global', 'bin')].filter(Boolean).join(':');
   return {
     HOME: home, USER: input.CB_RUN_USERNAME, LOGNAME: input.CB_RUN_USERNAME, SHELL: '/bin/bash',
     PATH: `${dirs}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: 'C.UTF-8', TERM: 'xterm-256color',
     XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local', 'share'),
     XDG_CACHE_HOME: path.join(input.CB_INSTANCE_ROOT, 'cache'), TMPDIR: path.join(input.CB_INSTANCE_ROOT, 'tmp'),
+    NPM_CONFIG_USERCONFIG: input.CB_NPMRC,
     NPM_CONFIG_CACHE: path.join(input.CB_INSTANCE_ROOT, 'cache', 'npm'),
+    NPM_CONFIG_PREFIX: path.join(input.CB_INSTANCE_ROOT, 'npm-global'),
     NPM_CONFIG_REGISTRY: input.CB_NPM_REGISTRY, npm_config_registry: input.CB_NPM_REGISTRY,
     CODEBUDDY_CONFIG_DIR: path.join(home, '.codebuddy'),
     CODEBUDDY_AUTH_FILE_PATH: path.join(home, '.local', 'share', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
@@ -42,7 +45,9 @@ function waitFor(child) {
 function main() {
   process.umask(0o077);
   const input = process.env;
-  if (!input.CB_INSTANCE_ROOT || !path.isAbsolute(input.CB_INSTANCE_ROOT) || !input.CB_BIN || !path.isAbsolute(input.CB_BIN)) {
+  if (!input.CB_INSTANCE_ROOT || !path.isAbsolute(input.CB_INSTANCE_ROOT) || !input.CB_BIN || !path.isAbsolute(input.CB_BIN)
+      || !input.CB_NPMRC || !path.isAbsolute(input.CB_NPMRC)
+      || !input.CB_NODE_BIN_DIR || !path.isAbsolute(input.CB_NODE_BIN_DIR)) {
     throw new Error('invalid package launch environment');
   }
   const env = cliEnvironment(input);

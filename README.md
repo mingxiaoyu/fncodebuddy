@@ -49,7 +49,7 @@
 
 ### npm 镜像源（安装或"应用设置"里修改，默认腾讯云）
 
-MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；包账号只校验并保存 `wizard.env`，由每个独立实例注入 `npm_config_registry`。安装、升级与设置不再创建或修改旧共享 `home/.npmrc`。
+MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；包账号校验并保存 `wizard.env`，同时生成管理员配置的 `${TRIM_PKGETC}/npmrc`，各实例通过 `NPM_CONFIG_USERCONFIG` 使用这一份共享配置，生成 npmrc 时会拒绝无效镜像和符号链接。每个实例的 `cache`、`prefix` 仍指向实例目录，不引用依赖应用 `nodejs_v24` 的全局前缀。安装、升级与设置不再创建或修改旧共享 `home/.npmrc`。
 
 | 镜像源 | 地址 |
 |---|---|
@@ -121,7 +121,7 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 ## 已知限制
 
-- 运行时依赖应用中心 `nodejs_v24`（`install_dep_apps=nodejs_v24` 自动安装/启用），包内不再内置 Node。npm/npx 由该依赖提供，仅当真实工具及父链不可被普通用户写入时才用于应用数据目录内只读 `node-shims/`，不修改 fnOS 全局配置。
+- 运行时依赖应用中心 `nodejs_v24`（`install_dep_apps=nodejs_v24` 自动安装/启用），包内不再内置 Node。按 fnOS 官方方式将 `/var/apps/nodejs_v24/target/bin` 置于 `PATH` 最前，`node`/`npm`/`npx` 由该依赖提供，不修改 fnOS 全局配置。
 - 应用以 `run-as: package` 运行，无 root/cgroup 权限；停止时使用受管实例进程组清理，不依赖全局进程匹配。多用户实例增加资源开销。
 - 本次架构尚未在 fnOS 实机验证；可信 UID 头、权限默认值、target 平台符号链接、package 运行权限映射、网关长连接与 iframe 登录都需实测，见 `TROUBLESHOOTING.md`。
 
