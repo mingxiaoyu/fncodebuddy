@@ -14,8 +14,9 @@
         "options": [
           { "label": "我已知悉：Agent 可在 NAS 上执行命令，我会自行评估风险并妥善保管账号凭据", "value": "risk" }
         ],
-        "required": true,
-        "requiredMessage": "必须确认风险后才能继续安装"
+        "rules": [
+          { "required": true, "message": "必须确认风险后才能继续安装" }
+        ]
       }
     ]
   },

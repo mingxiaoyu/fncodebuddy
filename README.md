@@ -63,7 +63,7 @@ MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；包账号校验
 - 每个 NAS UID 使用应用数据目录下的 `users/<uid>/home`（独立登录、设置、全局 skills）、`users/<uid>/workspace`（默认工作目录），以及独立 cache/tmp/logs；项目级 skills 随所选项目目录管理。不同 UID 不共享 CLI 登录态或会话；所有实例均以包账号 `codebuddy` 运行。
 - 其它目录由界面选择，实际文件访问能力取决于低权限包账号 `codebuddy` 的系统权限与 ACL，而不是发起请求的 NAS 用户身份；应用的目录选择不是额外的系统授权或安全沙箱。同一共享目录的使用者仍可能通过 ACL 共享项目文件。
 - 旧 `home`、旧会话、旧默认工作区（共享目录 `codebuddy`）升级时原位保留，不自动分配、不迁移、不删除也不改动；新版不再读写这些位置。
-- 卸载默认**保留全部数据（含旧版本遗留数据）**。**删除数据但保留登录信息**仅保留各 NAS UID 独立 HOME（`users/<uid>/home`）内已知凭据路径，删除平台应用数据目录中的其它内容（含旧版本遗留数据）。**删除全部数据**清空平台应用数据目录，并清理旧共享工作区 `codebuddy` 内文件（保留共享目录本身）；不删除用户选择的外部目录，不修改其 ACL。保留凭据不保证上游登录仍有效。
+- 卸载默认**保留全部数据（含旧版本遗留数据）**。**删除数据但保留登录信息**仅保留各 NAS UID 独立 HOME（`users/<uid>/home`）内的 `CodeBuddyExtension` 目录与已知凭据路径，删除平台应用数据与配置目录中的其它内容（含 `npmrc` 和旧版本遗留数据）。**删除全部数据**清空平台应用数据与配置目录，并清理旧共享工作区 `codebuddy` 内文件（保留共享目录本身）；不删除用户选择的外部目录，不修改其 ACL。保留凭据不保证上游登录仍有效。
 - supervisor 日志：`runtime/supervisor.log`；PID：`runtime/supervisor.pid`；仅包账号可访问的管理 socket：`control.sock`。每个实例的日志在 `users/<uid>/logs`，旧 `codebuddy-fnos.log` 不再被追加。
 
 ## 安全

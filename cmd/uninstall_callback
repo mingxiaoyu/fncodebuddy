@@ -8,8 +8,29 @@ case "${wizard_data_action:-keep}" in
     delete|delete_keep_login) ;;
     *) echo "保留全部应用数据；共享目录和外部目录不变。"; exit 0 ;;
 esac
-cb_resolve_paths && cb_prepare_code || { echo "应用代码不可信，未删除数据。" >&2; exit 1; }
-bash "${DIR}/main" stop || { echo "无法确认 supervisor 已停止，未删除数据。" >&2; exit 1; }
+
+APP_NAME="${TRIM_APPNAME:-codebuddy}"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+NODE_RUNTIME_APP_DIR="/var/apps/nodejs_v24/target"
+NODE_RUNTIME_BIN_DIR="${NODE_RUNTIME_APP_DIR}/bin"
+NODE_RUNTIME_BIN="${NODE_RUNTIME_BIN_DIR}/node"
+NODE_BIN="$(readlink -f -- "$NODE_RUNTIME_BIN" 2>/dev/null || true)"
+[ -n "$NODE_BIN" ] || NODE_BIN="$NODE_RUNTIME_BIN"
+
+# 卸载后回调可能晚于应用 target 被移除；应用代码不存在时仍须清理数据。
+# 应用代码仍在时再调用 main stop，避免清理仍在运行的 supervisor 数据。
+if [ -f "${DIR}/main" ] && [ -d "$APP_DIR" ]; then
+    cb_resolve_paths && cb_prepare_code && bash "${DIR}/main" stop || {
+        echo "无法确认 supervisor 已停止，未删除数据。" >&2
+        exit 1
+    }
+fi
+
+if ! cb_secure_alias_chain "$NODE_RUNTIME_APP_DIR" || [ -L "$NODE_RUNTIME_BIN" ] \
+    || ! cb_secure_file "$NODE_BIN" || [ ! -x "$NODE_BIN" ]; then
+    echo "Node.js v24 运行时不可信或不可用，未删除数据。" >&2
+    exit 1
+fi
 
 # 删除全部数据时，一并清理旧版本留在共享目录 codebuddy 下的默认工作区内容（目录本身保留给平台）。
 delete_legacy_shared_workspace() {
@@ -40,14 +61,15 @@ delete_legacy_shared_workspace() {
 }
 
 # Directory descriptors anchor every operation; user home paths are never copied through the filesystem.
-env -i PATH=/usr/bin:/bin CB_PACKAGE_GROUP_GID="${CB_PKG_GID:-}" "$NODE_BIN" - "${wizard_data_action}" "$APP_NAME" "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}" <<'NODE'
+env -i PATH=/usr/bin:/bin CB_PACKAGE_GROUP_GID="${CB_PKG_GID:-}" "$NODE_BIN" - "${wizard_data_action}" "$APP_NAME" \
+    "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}" "${TRIM_PKGETC:-}" "${TRIM_PKGTMP:-}" <<'NODE'
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 const [action, app, ...roots] = process.argv.slice(2);
 const flags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
 const login = [
-  '.local/share/CodeBuddyExtension/Data/Public/auth',
+  '.local/share/CodeBuddyExtension',
   '.codebuddy/auth', '.codebuddy/auth.json', '.codebuddy/.credentials.json', '.codebuddy/credentials.json',
 ];
 const packageGid = (() => {

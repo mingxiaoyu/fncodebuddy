@@ -18,8 +18,9 @@
         "options": [
           { "label": "我已知悉：旧数据不兼容，升级后需重新登录，旧会话/设置/工作区不会出现在新版本中，旧文件不会自动迁移", "value": "ack" }
         ],
-        "required": true,
-        "requiredMessage": "必须确认已知悉旧数据不兼容后才能继续升级"
+        "rules": [
+          { "required": true, "message": "必须确认已知悉旧数据不兼容后才能继续升级" }
+        ]
       }
     ]
   }

@@ -350,6 +350,13 @@
         active();
         if (response.status === 409 || response.status === 403) { stop(); throw new Error('Identity rejected'); }
         observeAuthResponse(response, url.pathname);
+        if (response.status === 204 || response.status === 205 || response.status === 304) {
+          connections.delete(close);
+          if (response.body) response.body.cancel().catch(() => {});
+          const empty = new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers });
+          for (const key of ['url', 'redirected', 'type']) Object.defineProperty(empty, key, { value: response[key] });
+          return empty;
+        }
         if (!response.body) { connections.delete(close); return response; }
         const reader = response.body.getReader();
         const body = new ReadableStream({

@@ -136,7 +136,13 @@ async function browser(uid, stores, options = {}) {
         if (expected && expected !== trusted) return new Response('{}', { status: 409 });
         return new Response(JSON.stringify({ token: 'a'.repeat(64) }), { status: 200 });
       }
-      if (/\/null-(204|205|304)$/.test(request.url)) return new Response(null, { status: Number(request.url.slice(-3)) });
+      if (/\/null-(204|205|304)$/.test(request.url)) {
+        const empty = new Response(null, { status: Number(request.url.slice(-3)) });
+        // Edge may expose a non-null body stream on null-body statuses; wrapping it in a
+        // new Response must not throw.
+        Object.defineProperty(empty, 'body', { value: new ReadableStream({ start(stream) { stream.close(); } }) });
+        return empty;
+      }
       if (request.url.endsWith('/api/v1/auth/account/login')) {
         assert.equal(request.method, 'POST');
         return new Response(JSON.stringify({ success: true, authUrl: 'https://example.test/wechat-login?state=abc' }));
