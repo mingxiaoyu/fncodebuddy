@@ -1,7 +1,6 @@
 #!/bin/bash
-# 共用的路径与配置推导（不写死卷路径）。用法：. "$(dirname "$0")/_lib.sh"
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-# 安装/应用设置向导可选的 npm 镜像源；默认腾讯云镜像。
 CB_NPM_REGISTRY_DEFAULT="https://mirrors.cloud.tencent.com/npm/"
 CB_NPM_REGISTRY_ALLOWED=(
     "https://mirrors.cloud.tencent.com/npm/"
@@ -10,183 +9,241 @@ CB_NPM_REGISTRY_ALLOWED=(
     "https://registry.npmjs.org/"
 )
 
+cb_package_gid() {
+    local name="${TRIM_GROUPNAME:-codebuddy}" gid
+    gid="$(getent group "$name" 2>/dev/null | cut -d: -f3 | head -n 1)" || true
+    case "$gid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$gid" != 0 ] || return 1
+    printf '%s\n' "$gid"
+}
+CB_PKG_GID="$(cb_package_gid 2>/dev/null || true)"
+
+cb_trusted_entry() {
+    local p="$1" uid gid mode cur
+    [ -e "$p" ] || [ -L "$p" ] || return 1
+    read -r uid gid mode < <(stat -c '%u %g %a' -- "$p") || return 1
+    cur="$(id -u)" || return 1
+    [ "$uid" = 0 ] || [ "$uid" = "$cur" ] || return 1
+    (( (8#$mode & 0002) == 0 )) || return 1
+    if (( (8#$mode & 0020) != 0 )); then
+        [ "$gid" = 0 ] || { [ -n "${CB_PKG_GID:-}" ] && [ "$gid" = "$CB_PKG_GID" ]; } || return 1
+    fi
+    return 0
+}
+
 cb_resolve_paths() {
     APP_NAME="${TRIM_APPNAME:-codebuddy}"
     APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
-
-    # 兼容两种部署布局：node 在 ${APP_DIR}/node 或 ${APP_DIR}/target/node
-    if [ -d "${APP_DIR}/node" ]; then
-        REAL_APP_DIR="${APP_DIR}"
-    elif [ -d "${APP_DIR}/target/node" ]; then
-        REAL_APP_DIR="${APP_DIR}/target"
-    else
-        REAL_APP_DIR="${APP_DIR}"
-    fi
-
-    if [ -n "${TRIM_PKGVAR:-}" ]; then
-        DATA_DIR="${TRIM_PKGVAR}"
-    else
-        DATA_DIR="/var/apps/${APP_NAME}/var"
-    fi
-
-    NODE_BIN="${REAL_APP_DIR}/node/bin/node"
-    # 兜底：内置 node 缺失时用 fnOS Node.js 运行时应用或系统 node（不改全局配置）
-    if [ ! -x "${NODE_BIN}" ]; then
-        local _cand
-        for _cand in /var/apps/nodejs*/target/bin/node /var/apps/nodejs*/target/node/bin/node \
-                     /usr/trim/bin/node /usr/local/bin/node /usr/bin/node; do
-            [ -x "${_cand}" ] && { NODE_BIN="${_cand}"; break; }
-        done
-    fi
+    APP_ROOT_DIR="$(readlink -f -- "${APP_DIR}" 2>/dev/null)" || return 1
+    [ -n "${APP_ROOT_DIR}" ] || return 1
+    REAL_APP_DIR="${APP_ROOT_DIR}"
+    [ ! -d "${REAL_APP_DIR}/target/node" ] || REAL_APP_DIR="${REAL_APP_DIR}/target"
+    DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+    NODE_RUNTIME_APP_DIR="/var/apps/nodejs_v24/target"
+    NODE_RUNTIME_BIN="${NODE_RUNTIME_APP_DIR}/bin/node"
+    NODE_BIN="$(readlink -f -- "$NODE_RUNTIME_BIN" 2>/dev/null || true)"
+    [ -n "$NODE_BIN" ] || NODE_BIN="$NODE_RUNTIME_BIN"
     CB_BIN="${REAL_APP_DIR}/codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy"
-    PROXY_JS="${REAL_APP_DIR}/gateway/proxy.js"
+    SUPERVISOR_JS="${REAL_APP_DIR}/gateway/supervisor.js"
+    CB_PROXY_BOOTSTRAP="${REAL_APP_DIR}/gateway/proxy-bootstrap.js"
     CTL_JS="${REAL_APP_DIR}/gateway/ctl.js"
-    # 必须落在 TRIM_APPDEST 下：网关固定转发到 /var/apps/<app>/target/app.sock
-    SOCK="${APP_DIR}/app.sock"
-    PID_FILE="${DATA_DIR}/proxy.pid"
-    LOG="${DATA_DIR}/codebuddy-fnos.log"
+    SOCK="${APP_ROOT_DIR}/app.sock"
+    CONTROL_SOCK="${DATA_DIR}/control.sock"
+    PID_FILE="${DATA_DIR}/runtime/supervisor.pid"
+    LOG="${DATA_DIR}/runtime/supervisor.log"
+    NODE_SHIM_DIR="${DATA_DIR}/node-shims"
     WIZARD_ENV="${DATA_DIR}/wizard.env"
-    export APP_NAME APP_DIR REAL_APP_DIR DATA_DIR NODE_BIN CB_BIN PROXY_JS CTL_JS SOCK PID_FILE LOG WIZARD_ENV
+    export APP_NAME APP_DIR REAL_APP_DIR DATA_DIR NODE_RUNTIME_APP_DIR NODE_RUNTIME_BIN NODE_BIN CB_BIN SUPERVISOR_JS CB_PROXY_BOOTSTRAP CTL_JS SOCK CONTROL_SOCK PID_FILE LOG NODE_SHIM_DIR WIZARD_ENV
 }
 
-cb_log() { echo "[$(date '+%F %T')] $*" >> "${LOG}" 2>&1; }
-
-# 进程内 PATH 用的 Node 目录（内置优先；附加 fnOS Node.js 运行时应用的 npm/npx）
-cb_collect_node_dirs() {
-    NODE_DIRS="$(dirname "${NODE_BIN}")"
-    local rt
-    for rt in /var/apps/nodejs*/target/bin /var/apps/nodejs*/target/node/bin \
-              /usr/local/bin /usr/bin /usr/trim/bin; do
-        [ -x "${rt}/node" ] || continue
-        case ":${NODE_DIRS}:" in
-            *":${rt}:"*) ;;
-            *) NODE_DIRS="${NODE_DIRS}:${rt}" ;;
-        esac
-    done
-    export NODE_DIRS
-}
-
-# 应用私有 shim 目录：让 #!/usr/bin/env node、npx 等可用，不写 fnOS 全局配置
-cb_ensure_node_shims() {
-    local dir="${DATA_DIR}/bin" t
-    NODE_SHIM_DIR=""
-    mkdir -p "${dir}" 2>/dev/null || return 0
-    ln -sf "${NODE_BIN}" "${dir}/node" 2>/dev/null || true
-    for t in npm npx; do
-        local found
-        found="$(PATH="${NODE_DIRS}:${PATH:-/usr/local/bin:/usr/bin:/bin}" command -v "${t}" 2>/dev/null || true)"
-        if [ -n "${found}" ]; then
-            ln -sf "${found}" "${dir}/${t}" 2>/dev/null || true
+cb_secure_alias_chain() {
+    local p="$1" depth="${2:-0}" mode target
+    [ "$depth" -lt 40 ] || return 1
+    case "$p" in /*) ;; *) return 1 ;; esac
+    case "$p/" in */../*|*/./*) return 1 ;; esac
+    while :; do
+        [ -e "$p" ] || [ -L "$p" ] || return 1
+        if [ -L "$p" ]; then
+            local owner; owner="$(stat -c %u -- "$p")" || return 1
+            [ "$owner" = 0 ] || [ "$owner" = "$(id -u)" ] || return 1
+            target="$(readlink -- "$p")" || return 1
+            case "$target" in /*) ;; *) target="$(dirname -- "$p")/$target" ;; esac
+            target="$(realpath -ms -- "$target")" || return 1
+            cb_secure_alias_chain "$target" "$((depth + 1))" || return 1
+        else
+            [ -d "$p" ] || return 1
+            cb_trusted_entry "$p" || return 1
         fi
+        [ "$p" != / ] || break
+        p="$(dirname -- "$p")"
     done
-    NODE_SHIM_DIR="${dir}"
-    export NODE_SHIM_DIR
 }
 
-# 把向导值写入 wizard.env（经校验），没有向导环境变量时从文件读取；两者都没有则用默认值。
+cb_secure_chain() {
+    local p="$1"
+    while :; do
+        [ ! -L "$p" ] && [ -d "$p" ] || return 1
+        cb_trusted_entry "$p" || return 1
+        [ "$p" != / ] || break
+        p="$(dirname -- "$p")"
+    done
+}
+
+cb_secure_file() {
+    local p="$1"
+    [ ! -L "$p" ] && [ -f "$p" ] || return 1
+    [ "$(stat -c %h -- "$p")" = 1 ] || return 1
+    cb_trusted_entry "$p" || return 1
+    cb_secure_chain "$(dirname -- "$p")"
+}
+
+cb_prepare_code() {
+    [ "$REAL_APP_DIR" != / ] && [ ! -L "$REAL_APP_DIR" ] && [ -d "$REAL_APP_DIR" ] || return 1
+    cb_secure_chain "$(dirname -- "$REAL_APP_DIR")" || return 1
+    cb_secure_alias_chain "$APP_DIR" && cb_secure_chain "$APP_ROOT_DIR" || return 1
+    [ -z "$(find "$REAL_APP_DIR" -type l -print -quit)" ] || return 1
+    [ -z "$(find "$REAL_APP_DIR" -type f -links +1 -print -quit)" ] || return 1
+    local uid gid_expr=(-gid 0)
+    uid="$(id -u)" || return 1
+    [ -z "${CB_PKG_GID:-}" ] || gid_expr+=(-o -gid "$CB_PKG_GID")
+    [ -z "$(find "$REAL_APP_DIR" \( -type d -o -type f \) \( \
+        -perm /002 -o \
+        \( -perm /020 ! \( "${gid_expr[@]}" \) \) -o \
+        ! \( -uid 0 -o -uid "$uid" \) \
+    \) -print -quit)" ] || return 1
+    cb_secure_chain "$REAL_APP_DIR" || return 1
+    local f
+    for f in "$SUPERVISOR_JS" "$CB_PROXY_BOOTSTRAP" "$CTL_JS" "$CB_BIN" "${REAL_APP_DIR}/gateway/proxy.js" "${REAL_APP_DIR}/gateway/user-launch.js"; do
+        cb_secure_file "$f" || return 1
+    done
+    cb_secure_alias_chain "$NODE_RUNTIME_APP_DIR" || return 1
+    [ ! -L "$NODE_RUNTIME_BIN" ] || return 1
+    cb_secure_file "$NODE_BIN" || return 1
+    [ -x "$NODE_BIN" ]
+}
+
+cb_secure_data_alias() {
+    local p="$1" depth="${2:-0}" target
+    [ "$depth" -lt 40 ] || return 1
+    cb_secure_alias_chain "$(dirname -- "$p")" || return 1
+    if [ -L "$p" ]; then
+        [ "$(stat -c %u -- "$p")" = 0 ] || return 1
+        target="$(readlink -- "$p")" || return 1
+        case "$target" in /*) ;; *) target="$(dirname -- "$p")/$target" ;; esac
+        target="$(realpath -ms -- "$target")" || return 1
+        cb_secure_data_alias "$target" "$((depth + 1))" || return 1
+    fi
+}
+
+cb_prepare_data() {
+    local resolved d uid
+    uid="$(id -u)" || return 1
+    cb_secure_data_alias "$DATA_DIR" || return 1
+    resolved="$(readlink -f -- "$DATA_DIR")" || return 1
+    [ -n "$resolved" ] && [ "$resolved" != / ] || return 1
+    cb_secure_chain "$(dirname -- "$resolved")" || return 1
+    DATA_DIR="$resolved"
+    CONTROL_SOCK="${DATA_DIR}/control.sock"
+    PID_FILE="${DATA_DIR}/runtime/supervisor.pid"
+    LOG="${DATA_DIR}/runtime/supervisor.log"
+    NODE_SHIM_DIR="${DATA_DIR}/node-shims"
+    WIZARD_ENV="${DATA_DIR}/wizard.env"
+    mkdir -p -- "$DATA_DIR" || return 1
+    [ ! -L "$DATA_DIR" ] && [ -d "$DATA_DIR" ] && [ "$(stat -c %u -- "$DATA_DIR")" = "$uid" ] || return 1
+    chmod 0711 -- "$DATA_DIR" || return 1
+    for d in "$DATA_DIR/users" "$DATA_DIR/runtime"; do
+        [ ! -L "$d" ] || return 1
+        if [ -e "$d" ]; then
+            [ -d "$d" ] && [ "$(stat -c %u -- "$d")" = "$uid" ] || return 1
+            cb_secure_chain "$d" || return 1
+        fi
+        mkdir -p -- "$d" || return 1
+        [ -d "$d" ] && [ "$(stat -c %u -- "$d")" = "$uid" ] || return 1
+    done
+    chmod 0711 -- "$DATA_DIR/users" && chmod 0700 -- "$DATA_DIR/runtime" || return 1
+    if [ -e "$LOG" ] || [ -L "$LOG" ]; then
+        cb_secure_file "$LOG" && [ "$(stat -c %u -- "$LOG")" = "$uid" ] || return 1
+    fi
+    if [ -e "$PID_FILE" ] || [ -L "$PID_FILE" ]; then
+        cb_secure_file "$PID_FILE" && [ "$(stat -c %u -- "$PID_FILE")" = "$uid" ] || return 1
+    fi
+    export DATA_DIR CONTROL_SOCK PID_FILE LOG NODE_SHIM_DIR WIZARD_ENV
+}
+
+cb_log() {
+    cb_secure_chain "$(dirname -- "$LOG")" || return 1
+    if [ -e "$LOG" ] || [ -L "$LOG" ]; then
+        cb_secure_file "$LOG" && [ "$(stat -c %u -- "$LOG")" = "$(id -u)" ] || return 1
+    fi
+    (umask 077; printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOG")
+}
+
+cb_ensure_node_shims() {
+    [ ! -L "$NODE_SHIM_DIR" ] || return 1
+    if [ -e "$NODE_SHIM_DIR" ]; then
+        [ -d "$NODE_SHIM_DIR" ] && [ "$(stat -c %u -- "$NODE_SHIM_DIR")" = "$(id -u)" ] || return 1
+        cb_secure_chain "$NODE_SHIM_DIR" || return 1
+    fi
+    mkdir -p -- "$NODE_SHIM_DIR" && [ "$(stat -c %u -- "$NODE_SHIM_DIR")" = "$(id -u)" ] || return 1
+    chmod 0755 -- "$NODE_SHIM_DIR" || return 1
+    local tool file candidate resolved
+    for tool in node npm npx; do
+        candidate="$NODE_BIN"
+        if [ "$tool" != node ]; then
+            candidate=""
+            for file in "/var/apps/nodejs_v24/target/bin/$tool" "/var/apps/nodejs_v24/target/node/bin/$tool" "/usr/bin/$tool" "/usr/local/bin/$tool"; do
+                [ -x "$file" ] || continue
+                resolved="$(readlink -f -- "$file")" || continue
+                cb_secure_file "$resolved" || continue
+                candidate="$resolved"; break
+            done
+            [ -n "$candidate" ] || continue
+        fi
+        file="$NODE_SHIM_DIR/$tool"
+        if [ -e "$file" ] || [ -L "$file" ]; then cb_secure_file "$file" || return 1; fi
+        rm -f -- "$file" || return 1
+        (umask 022; printf '#!/bin/bash\nexec %q "$@"\n' "$candidate" > "$file") || return 1
+        chmod 0555 -- "$file" || return 1
+    done
+}
+
 cb_load_settings() {
     local perm="${wizard_permission_mode:-}" days="${wizard_retention_days:-}" registry="${wizard_npm_registry:-}"
-    if [ -z "${perm}" ] && [ -f "${WIZARD_ENV}" ]; then
-        perm="$(sed -n 's/^permission_mode=//p' "${WIZARD_ENV}" | head -n1)"
+    if [ -e "$WIZARD_ENV" ] || [ -L "$WIZARD_ENV" ]; then
+        [ ! -L "$WIZARD_ENV" ] && [ -f "$WIZARD_ENV" ] && [ "$(stat -c %h -- "$WIZARD_ENV")" = 1 ] || return 1
+        [ "$(stat -c %u -- "$WIZARD_ENV")" = "$(id -u)" ] || return 1
+        [ -n "$perm" ] || perm="$(sed -n 's/^permission_mode=//p' "$WIZARD_ENV" | head -n1)"
+        [ -n "$days" ] || days="$(sed -n 's/^retention_days=//p' "$WIZARD_ENV" | head -n1)"
+        [ -n "$registry" ] || registry="$(sed -n 's/^npm_registry=//p' "$WIZARD_ENV" | head -n1)"
     fi
-    if [ -z "${days}" ] && [ -f "${WIZARD_ENV}" ]; then
-        days="$(sed -n 's/^retention_days=//p' "${WIZARD_ENV}" | head -n1)"
-    fi
-    if [ -z "${registry}" ] && [ -f "${WIZARD_ENV}" ]; then
-        registry="$(sed -n 's/^npm_registry=//p' "${WIZARD_ENV}" | head -n1)"
-    fi
-    case "${perm}" in
-        auto|acceptEdits|default|bypassPermissions) ;;
-        *) perm="acceptEdits" ;;
-    esac
-    case "${days}" in
-        ''|*[!0-9]*) days="90" ;;
-    esac
-    [ "${#days}" -le 4 ] || days="90"
-    local allowed=""
-    local item
+    case "$perm" in auto|acceptEdits|default|bypassPermissions) ;; *) perm=acceptEdits ;; esac
+    case "$days" in ''|*[!0-9]*) days=90 ;; esac
+    [ "${#days}" -le 4 ] || days=90
+    local allowed="" item
     for item in "${CB_NPM_REGISTRY_ALLOWED[@]}"; do
-        [ "${registry}" = "${item}" ] && { allowed=1; break; }
+        [ "$registry" != "$item" ] || allowed=1
     done
-    [ -n "${allowed}" ] || registry="${CB_NPM_REGISTRY_DEFAULT}"
-    CB_PERM="${perm}"
-    CB_RETENTION_DAYS="${days}"
-    CB_NPM_REGISTRY="${registry}"
-    mkdir -p "${DATA_DIR}" 2>/dev/null
-    printf 'permission_mode=%s\nretention_days=%s\nnpm_registry=%s\n' "${perm}" "${days}" "${registry}" > "${WIZARD_ENV}" 2>/dev/null || true
+    [ -n "$allowed" ] || registry="$CB_NPM_REGISTRY_DEFAULT"
+    CB_PERM="$perm" CB_RETENTION_DAYS="$days" CB_NPM_REGISTRY="$registry"
+    local tmp
+    tmp="$(mktemp "${DATA_DIR}/.wizard.XXXXXX")" || return 1
+    printf 'permission_mode=%s\nretention_days=%s\nnpm_registry=%s\n' "$perm" "$days" "$registry" > "$tmp" || return 1
+    chmod 0600 -- "$tmp" && mv -f -- "$tmp" "$WIZARD_ENV" || return 1
     export CB_PERM CB_RETENTION_DAYS CB_NPM_REGISTRY
 }
 
-# 将 npm 镜像源写入应用私有 HOME 的 .npmrc，并导出到当前进程供子进程 npm/npx 使用。
-cb_apply_npm_registry() {
-    local reg="${CB_NPM_REGISTRY:-${CB_NPM_REGISTRY_DEFAULT}}"
-    local home_dir="${DATA_DIR}/home"
-    local rc="${home_dir}/.npmrc"
-    local tmp="${rc}.tmp.$$"
-    mkdir -p "${home_dir}" 2>/dev/null || true
-    if [ -f "${rc}" ]; then
-        grep -v '^[[:space:]]*registry[[:space:]]*=' "${rc}" > "${tmp}" 2>/dev/null || true
-    else
-        : > "${tmp}" 2>/dev/null || true
-    fi
-    printf 'registry=%s\n' "${reg}" >> "${tmp}" 2>/dev/null || true
-    mv -f "${tmp}" "${rc}" 2>/dev/null || true
-    chmod 644 "${rc}" 2>/dev/null || true
-    export NPM_CONFIG_REGISTRY="${reg}"
-    export npm_config_registry="${reg}"
-    export CB_NPM_REGISTRY="${reg}"
-}
-
-# 工作区：优先取 data-share 声明的 codebuddy/workspace，其次由 codebuddy 共享根目录推导 workspace，
-# 再其次 /var/apps/<app>/share/workspace，最后数据目录下的 workspace
-cb_resolve_workspace() {
-    local p="" root="" IFS=':'
-    for p in ${TRIM_DATA_SHARE_PATHS:-}; do
-        p="${p%/}"
-        case "${p}" in
-            */"${APP_NAME}"/workspace)
-                [ -d "${p}" ] && { WORKSPACE="${p}"; export WORKSPACE; return 0; }
-                ;;
-            */"${APP_NAME}")
-                [ -d "${p}" ] && [ -z "${root}" ] && root="${p}"
-                ;;
-        esac
-    done
-    if [ -n "${root}" ]; then
-        WORKSPACE="${root}/workspace"
-        mkdir -p "${WORKSPACE}" 2>/dev/null
-        export WORKSPACE
-        return 0
-    fi
-    if [ -d "/var/apps/${APP_NAME}/share/workspace" ]; then
-        WORKSPACE="/var/apps/${APP_NAME}/share/workspace"
-    else
-        WORKSPACE="${DATA_DIR}/workspace"
-        mkdir -p "${WORKSPACE}" 2>/dev/null
-    fi
-    export WORKSPACE
-}
-
-# 用户在应用设置里授权的目录 -> --add-dir（只保留存在的目录）
-cb_resolve_add_dirs() {
-    local p="" out="" IFS=':'
-    for p in ${TRIM_DATA_ACCESSIBLE_PATHS:-}; do
-        [ -n "${p}" ] && [ -d "${p}" ] && out="${out:+${out}:}${p}"
-    done
-    CB_ADD_DIRS="${out}"
-    export CB_ADD_DIRS
-}
-
-cb_pick_port() {
-    local p
-    for p in $(seq 18790 18830); do
-        if ! (exec 3<>"/dev/tcp/127.0.0.1/${p}") 2>/dev/null; then
-            CB_PORT="${p}"; export CB_PORT; return 0
-        fi
-    done
-    return 1
-}
-
 cb_running() {
-    [ -f "${PID_FILE}" ] && kill -0 "$(cat "${PID_FILE}" 2>/dev/null)" 2>/dev/null
+    cb_secure_file "$PID_FILE" || return 1
+    local pid exe uid
+    pid="$(cat -- "$PID_FILE")"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null || return 1
+    uid="$(stat -c %u -- "/proc/$pid")" || return 1
+    [ "$uid" = "$(id -u)" ] || return 1
+    exe="$(readlink -f -- "/proc/$pid/exe")" || return 1
+    [ "$exe" = "$NODE_BIN" ] || return 1
+    local -a args=()
+    while IFS= read -r -d '' arg; do args+=("$arg"); done < "/proc/$pid/cmdline"
+    [ "${#args[@]}" = 2 ] && [ "${args[0]}" = "$NODE_BIN" ] && [ "${args[1]}" = "$SUPERVISOR_JS" ] || return 1
+    tr '\0' '\n' < "/proc/$pid/environ" | grep -Fxq "CB_DATA_DIR=$DATA_DIR"
 }

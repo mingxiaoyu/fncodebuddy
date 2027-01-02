@@ -7,7 +7,6 @@
 #   ARCH              目标架构，默认 x86；也可用第一个参数覆盖（x86 / arm / all）
 #   UPSTREAM_VERSION  codebuddy npm 版本，默认读 VERSION 文件
 #   REVISION          本地小版本号（可选，非负整数），默认读 REVISION 文件；留空表示没有
-#   NODE_VERSION      内置 Node 版本，默认 22.22.3
 #   FNPACK            fnpack 可执行文件路径，默认从 PATH 找
 #   FNPACK_KEY / FNPACK_CERT  都设置时校验证书并签名打包，否则 --nosign（仅本地调试，不可上架）
 set -euo pipefail
@@ -21,10 +20,10 @@ case "$ARCH" in
         exit 0
         ;;
     x86|amd64|x64)
-        PLATFORM="x86"; NPM_CPU="x64"; NODE_ARCH="x64"
+        PLATFORM="x86"; NPM_CPU="x64"
         ;;
     arm|arm64|aarch64)
-        PLATFORM="arm"; NPM_CPU="arm64"; NODE_ARCH="arm64"
+        PLATFORM="arm"; NPM_CPU="arm64"
         ;;
     *)
         echo "ERROR: 不支持的架构 '$ARCH'（可选 x86 / arm / all）" >&2
@@ -41,10 +40,8 @@ if [ -n "$REVISION" ]; then
     [[ "$REVISION" =~ ^[0-9]+$ ]] || { echo "ERROR: 非法本地小版本号 '$REVISION'（应为非负整数）" >&2; exit 1; }
 fi
 VERSION="${UPSTREAM_VERSION}${REVISION:+-$REVISION}"
-NODE_VERSION="${NODE_VERSION:-22.22.3}"
 FNPACK="${FNPACK:-fnpack}"
 STAGE="$ROOT/build/stage-${PLATFORM}"
-CACHE="$ROOT/build/cache"
 DIST="$ROOT/dist"
 
 command -v "$FNPACK" >/dev/null 2>&1 || [ -x "$FNPACK" ] || { echo "ERROR: 找不到 fnpack（设置 FNPACK=路径）" >&2; exit 1; }
@@ -63,9 +60,9 @@ if [ -n "${FNPACK_KEY:-}" ] && [ -n "${FNPACK_CERT:-}" ]; then
     SIGN=1
 fi
 
-echo "=== CodeBuddy 包版本 ${VERSION}（上游 ${UPSTREAM_VERSION}，${PLATFORM}，node ${NODE_VERSION}）==="
+echo "=== CodeBuddy 包版本 ${VERSION}（上游 ${UPSTREAM_VERSION}，${PLATFORM}，运行时 nodejs_v24）==="
 rm -rf "$STAGE"
-mkdir -p "$STAGE/app/node/bin" "$STAGE/app/codebuddy" "$CACHE" "$DIST"
+mkdir -p "$STAGE/app/codebuddy" "$DIST"
 
 # --- 1. 暂存静态文件（只放 fnpack 需要的内容，避免把 build/ 等带进包）---
 cp "$ROOT/manifest" "$ROOT/ICON.PNG" "$ROOT/ICON_256.PNG" "$STAGE/"
@@ -105,22 +102,10 @@ rm -f "$STAGE/app/codebuddy/node_modules/.package-lock.json"
 # --- 3.5 Web UI 默认中文 ---
 (cd "$ROOT" && node scripts/patch-webui.js "$CBDIR")
 
-# --- 4. 内置 Node（只取 bin/node，不依赖应用中心的运行时包）---
-NODE_TAR="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"
-SHASUMS="$CACHE/SHASUMS256-node-v${NODE_VERSION}.txt"
-if [ ! -f "$CACHE/$NODE_TAR" ]; then
-    curl -fsSL -o "$CACHE/$NODE_TAR" "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TAR}"
-fi
-curl -fsSL -o "$SHASUMS" "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"
-EXPECT="$(grep " ${NODE_TAR}\$" "$SHASUMS" | cut -d' ' -f1)"
-ACTUAL="$(sha256sum "$CACHE/$NODE_TAR" | cut -d' ' -f1)"
-[ -n "$EXPECT" ] && [ "$EXPECT" = "$ACTUAL" ] || { echo "ERROR: Node 校验和不匹配" >&2; rm -f "$CACHE/$NODE_TAR"; exit 1; }
-NODE_DIR="node-v${NODE_VERSION}-linux-${NODE_ARCH}"
-tar -xJf "$CACHE/$NODE_TAR" -C "$CACHE" "${NODE_DIR}/bin/node"
-cp "$CACHE/${NODE_DIR}/bin/node" "$STAGE/app/node/bin/node"
+# --- 4. 运行时使用飞牛应用中心 nodejs_v24（manifest install_dep_apps 声明），不内置 Node ---
 
 # --- 5. 权限 ---
-chmod +x "$STAGE"/cmd/* "$STAGE/app/node/bin/node" "$STAGE/app/gateway/proxy.js" "$STAGE/app/gateway/ctl.js" \
+chmod +x "$STAGE"/cmd/* "$STAGE/app/gateway/proxy.js" "$STAGE/app/gateway/ctl.js" \
     "$CBDIR/bin/codebuddy"
 # fpk 里不应有符号链接
 find "$STAGE" -type l -delete 2>/dev/null || true

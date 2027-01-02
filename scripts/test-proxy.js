@@ -1,246 +1,184 @@
 'use strict';
-// 代理集成测试：用真实 codebuddy 安装目录起 proxy.js，验证鉴权/注入/同源/SSE。
-// 用法：node scripts/test-proxy.js <codebuddy 的 bin/codebuddy 路径>
-const { spawn, execSync } = require('node:child_process');
+const assert = require('node:assert/strict');
 const http = require('node:http');
 const net = require('node:net');
-const fs = require('node:fs');
-const os = require('node:os');
+const { fork } = require('node:child_process');
+const { once } = require('node:events');
 const path = require('node:path');
 
-const bin = process.argv[2];
-if (!bin) { console.error('usage: node scripts/test-proxy.js <path/to/bin/codebuddy>'); process.exit(2); }
-
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fncb-'));
-const win = process.platform === 'win32';
-const sock = win ? `\\\\.\\pipe\\fncb-test-${process.pid}` : path.join(tmp, 'app.sock');
-const port = 18800 + Math.floor(Math.random() * 100);
-const logFile = path.join(tmp, 'proxy.log');
-const ws = path.join(tmp, 'ws');
-fs.mkdirSync(ws);
-
-const proc = spawn(process.execPath, [path.join(__dirname, '..', 'app', 'gateway', 'proxy.js')], {
-  cwd: ws,
-  env: {
-    ...process.env,
-    HOME: tmp, USERPROFILE: tmp,
-    GW_SOCK: sock, CB_PORT: String(port), CB_BIN: bin,
-    GW_PW_FILE: path.join(tmp, 'gateway.pw'), CB_LOG: logFile,
-    CB_STOP_GRACE_MS: '5000',
-    CB_ALLOWED_ORIGINS: 'https://cb.example',
-  },
-  stdio: 'ignore',
-});
-
-let failed = 0;
-function check(name, ok, extra = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`);
-  if (!ok) failed += 1;
-}
-
-function req(pathname, headers = {}, opts = {}) {
-  return new Promise((resolve, reject) => {
-    const r = http.request({ socketPath: sock, path: pathname, method: opts.method || 'GET', headers: { host: 'nas.local:5666', ...headers } }, (res) => {
-      if (opts.stream) return resolve({ res, r });
-      let body = '';
-      res.on('data', (c) => (body += c));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
-    });
-    r.on('error', reject);
-    r.end(opts.body);
+if (process.env.FNCB_PROXY_FIXTURE === '1') {
+  const listener = net.createServer({ pauseOnConnect: true });
+  const server = require('../app/gateway/proxy.js').attach(listener);
+  server.on('upgrade', (req, socket) => {
+    if (req.headers['x-test-reset'] === '1') socket.emit('error', new Error('test connection reset while awaiting IPC'));
   });
+  listener.listen(0, '127.0.0.1', () => process.send({ testPort: listener.address().port }));
+} else {
+  main().catch(error => { console.error(error); process.exitCode = 1; });
 }
-
-// 原始 WebSocket 升级握手（不走完整 ws 客户端，只取响应状态码）
-function wsUpgrade(pathname, headers = {}) {
-  return new Promise((resolve) => {
-    const key = Buffer.from('0123456789abcdef').toString('base64');
-    const s = net.connect(sock);
-    let buf = '';
-    let done = false;
-    const finish = (status) => {
-      if (done) return;
-      done = true;
-      s.destroy();
-      resolve(status);
-    };
-    s.on('connect', () => {
-      const h = {
-        host: 'nas.local:5666',
-        ...headers,
-        upgrade: 'websocket',
-        connection: 'Upgrade',
-        'sec-websocket-key': key,
-        'sec-websocket-version': '13',
-      };
-      let raw = `GET ${pathname} HTTP/1.1\r\n`;
-      for (const [k, v] of Object.entries(h)) raw += `${k}: ${v}\r\n`;
-      s.write(`${raw}\r\n`);
-    });
-    s.on('data', (c) => {
-      buf += c.toString('latin1');
-      if (buf.includes('\r\n\r\n')) {
-        const m = buf.match(/^HTTP\/1\.1 (\d{3})/);
-        finish(m ? Number(m[1]) : 0);
-      }
-    });
-    s.on('error', () => finish(0));
-    setTimeout(() => finish(0), 5000);
-  });
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const admin = { 'x-trim-isadmin': 'true', 'x-trim-userid': '1000', 'x-trim-username': 'admin' };
-const apiHdr = { ...admin, 'x-codebuddy-request': '1' };
-
-function cleanup() {
+async function main() {
+  const upstreams = [];
+  const allSockets = new Set();
+  let child;
+  const operations = [];
+  let noHandle = false;
   try {
-    if (win) execSync(`taskkill /PID ${proc.pid} /T /F`, { stdio: 'ignore' });
-    else { proc.kill('SIGTERM'); }
-  } catch { /* ignore */ }
+    for (const uid of ['1000', '1001']) {
+      const server = http.createServer((req, res) => {
+        assert.equal(req.headers.authorization, `Bearer secret-${uid}`);
+        assert.equal(req.headers.cookie, undefined);
+        assert.equal(req.headers['x-trim-userid'], undefined);
+        assert.equal(req.headers['x-codebuddy-user'], undefined);
+        assert.equal(req.headers.host, `127.0.0.1:${server.address().port}`);
+        if (req.headers.origin) assert.equal(req.headers.origin, `http://127.0.0.1:${server.address().port}`);
+        res.setHeader('Set-Cookie', 'worker=secret; Path=/');
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'");
+        if (req.url.endsWith('/events')) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write(`data: ${uid}\n\n`);
+        } else res.end(JSON.stringify({ uid, url: req.url }));
+      });
+      server.on('connection', socket => { allSockets.add(socket); socket.on('error', () => {}); socket.on('close', () => allSockets.delete(socket)); });
+      server.on('upgrade', (req, socket) => {
+        assert.equal(req.headers.authorization, `Bearer secret-${uid}`);
+        assert.equal(req.headers.cookie, undefined);
+        assert.equal(req.url, '/api/v1/ws?keep=1');
+        socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Test-User: ${uid}\r\n\r\n`);
+        socket.on('data', data => socket.write(data));
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      upstreams.push(server);
+    }
+    let attackerConnections = 0;
+    const attacker = net.createServer(socket => { attackerConnections++; socket.destroy(); });
+    attacker.listen(0, '127.0.0.1'); await once(attacker, 'listening'); upstreams.push(attacker);
+    child = fork(__filename, [], { env: { ...process.env, FNCB_PROXY_FIXTURE: '1', CB_ALLOWED_ORIGINS: 'https://cb.example' }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    child.on('message', message => {
+      if (!message.op) return;
+      operations.push(message);
+      if (message.op === 'status') return child.send({ id: message.id, ok: true, ready: true });
+      assert.ok(['ensure', 'connect'].includes(message.op));
+      if (!['1000', '1001'].includes(message.uid)) return child.send({ id: message.id, ok: false, status: message.uid === '9999' ? 403 : 503, error: 'private /home/user/password' });
+      const index = message.uid === '1000' ? 0 : 1;
+      setTimeout(() => {
+        const response = { id: message.id, ok: true, instance: { port: upstreams[index].address().port, password: `secret-${message.uid}`, generation: 1 }, user: { uid: message.uid, username: `user-${message.uid}` } };
+        if (noHandle) { response.instance.port = attacker.address().port; return child.send(response); }
+        if (message.op === 'ensure') return child.send(response);
+        const socket = net.connect(upstreams[index].address().port, '127.0.0.1');
+        socket.on('error', () => {});
+        socket.once('connect', () => child.send(response, socket));
+      }, 10);
+    });
+    const [{ testPort: port }] = await once(child, 'message');
+    function request(url, headers = {}, stream = false) {
+      return new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path: url, headers: Array.isArray(headers) ? headers : { host: 'nas.local:5666', ...headers } }, res => {
+          if (stream) return resolve({ req, res });
+          let body = '';
+          res.on('data', data => { body += data; });
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        });
+        req.on('error', reject); req.end();
+      });
+    }
+    const base = '/app/codebuddy';
+    const user = uid => ({ 'x-trim-userid': uid, 'x-codebuddy-user': uid, 'x-trim-isadmin': 'false' });
+    const health = await request('/__fnos/health');
+    assert.deepEqual(JSON.parse(health.body), { ready: true });
+    assert.equal(operations.filter(m => m.op === 'ensure').length, 0);
+    for (const bad of [undefined, '0', '01', '-1', '1.0', '1e3', '1000,1001']) {
+      assert.equal((await request(base + '/', bad === undefined ? {} : { 'x-trim-userid': bad })).status, 403);
+    }
+    assert.equal((await request(base + '/', ['Host', 'nas.local', 'x-trim-userid', '1000', 'X-Trim-Userid', '1000'])).status, 403);
+    for (const url of ['/api/v1/jobs', '/outside', base + '-other/', base + '/../outside', base + '/%2e%2e/outside']) assert.equal((await request(url, user('1000'))).status, 404);
+    assert.equal((await request(base + '/api?uid=1001', user('1000'))).status, 200);
+    for (const api of ['/api/v1/jobs', '/%61pi/v1/jobs', '//api/v1/jobs']) assert.equal((await request(base + api, { 'x-trim-userid': '1000' })).status, 409);
+    const count = operations.length;
+    assert.equal((await request(base + '/', { ...user('1000'), 'x-codebuddy-user': '1001' })).status, 409);
+    assert.equal(operations.length, count);
+    assert.equal((await request(base + '/', ['Host', 'nas.local', 'x-trim-userid', '1000', 'X-CodeBuddy-User', '1000', 'x-codebuddy-user', '1000'])).status, 409);
+    const responses = await Promise.all(Array.from({ length: 12 }, (_, i) => request(base + '/api/v1/jobs', { ...user(i % 2 ? '1001' : '1000'), cookie: 'auth=bad', authorization: 'Bearer bad', origin: 'http://nas.local:5666' })));
+    responses.forEach((r, i) => {
+      assert.equal(r.status, 200); assert.equal(JSON.parse(r.body).uid, i % 2 ? '1001' : '1000');
+      assert.equal(r.headers['cache-control'], 'no-store');
+      assert.equal(r.headers['x-frame-options'], undefined);
+      assert.equal(r.headers['set-cookie'], undefined);
+      assert.equal(r.headers['content-security-policy'], "default-src 'self'");
+    });
+    noHandle = true;
+    assert.equal((await request(base + '/api/v1/jobs', user('1000'))).status, 503);
+    assert.equal(attackerConnections, 0);
+    noHandle = false;
+    const current = await request(base + '/__fnos/user', user('1001'));
+    assert.deepEqual(JSON.parse(current.body), { uid: '1001', username: 'user-1001' });
+    assert.equal(current.headers['cache-control'], 'no-store');
+    const bootstrap = await request(base + '/__fnos/user-bootstrap.js', user('1000'));
+    assert.equal(bootstrap.status, 200); assert.match(bootstrap.body, /installStorage/);
+    const sw = await request(base + '/sw.js', user('1000'));
+    assert.equal(sw.status, 200); assert.match(sw.body, /registration\.unregister/);
+    assert.equal(sw.headers['cache-control'], 'no-store');
+    assert.equal((await request(base + '/', user('9999'))).body, 'User access denied');
+    assert.equal((await request(base + '/', user('9998'))).body, 'CodeBuddy temporarily unavailable');
+    for (const [headers, status] of [
+      [{ origin: 'https://evil.example' }, 403],
+      [{ origin: 'http://nas.local:9999' }, 403],
+      [{ host: 'nas.local', origin: 'http://nas.local:9999' }, 200],
+      [{ host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'same-origin' }, 200],
+      [{ host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'cross-site' }, 403],
+      [{ host: 'localhost', origin: 'https://cb.example' }, 200],
+    ]) assert.equal((await request(base + '/', { ...user('1000'), ...headers })).status, status);
+    async function websocket(uid, expected, extra = {}) {
+      const socket = net.connect(port, '127.0.0.1');
+      await once(socket, 'connect');
+      const data = once(socket, 'data');
+      let headers = `Host: nas.local:5666\r\nx-trim-userid: ${uid}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: bad\r\n`;
+      for (const [key, value] of Object.entries(extra)) headers += `${key}: ${value}\r\n`;
+      socket.write(`GET ${base}/api/v1/ws?keep=1${expected === null ? '' : `&__fnos_uid=${expected}`} HTTP/1.1\r\n${headers}\r\n`);
+      const [response] = await data;
+      return { socket, response: response.toString() };
+    }
+    for (const uid of ['1000', '1001']) {
+      const ws = await websocket(uid, uid, { Host: 'localhost', Origin: 'https://demo.fnos.net' });
+      assert.match(ws.response, /^HTTP\/1.1 101/); assert.match(ws.response, new RegExp(`X-Test-User: ${uid}`));
+      ws.socket.destroy();
+    }
+    noHandle = true;
+    const unauthenticatedHandle = await websocket('1000', '1000'); assert.match(unauthenticatedHandle.response, /^HTTP\/1.1 503/); unauthenticatedHandle.socket.destroy();
+    assert.equal(attackerConnections, 0); noHandle = false;
+    const missing = await websocket('1000', null); assert.match(missing.response, /^HTTP\/1.1 409/); missing.socket.destroy();
+    const wrong = await websocket('1000', '1001'); assert.match(wrong.response, /^HTTP\/1.1 409/); wrong.socket.destroy();
+    const evil = await websocket('1000', '1000', { Origin: 'https://evil.example' }); assert.match(evil.response, /^HTTP\/1.1 403/); evil.socket.destroy();
+    const reset = net.connect(port, '127.0.0.1');
+    reset.on('error', () => {});
+    await once(reset, 'connect');
+    const resetClosed = new Promise(resolve => reset.once('close', resolve));
+    reset.write(`GET ${base}/api/v1/ws?keep=1&__fnos_uid=1000 HTTP/1.1\r\nHost: nas.local:5666\r\nx-trim-userid: 1000\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nx-test-reset: 1\r\n\r\n`);
+    await resetClosed;
+    assert.equal((await request('/__fnos/health')).status, 200, 'upgrade socket errors during IPC must not crash the proxy');
+    assert.equal((await request(base + '/api/v1/events?__fnos_uid=1001', { 'x-trim-userid': '1000', accept: 'text/event-stream' })).status, 409);
+    assert.equal((await request(base + '/api/v1/jobs?__fnos_uid=1000', { 'x-trim-userid': '1000' })).status, 409);
+    const nativeStream = await request(base + '/api/v1/events?__fnos_uid=1000', { 'x-trim-userid': '1000', accept: 'text/event-stream' }, true);
+    assert.equal((await once(nativeStream.res, 'data'))[0].toString(), 'data: 1000\n\n');
+    const streams = [nativeStream];
+    for (const uid of ['1000', '1001']) {
+      const stream = await request(base + '/api/v1/events', user(uid), true);
+      const [chunk] = await once(stream.res, 'data');
+      assert.equal(chunk.toString(), `data: ${uid}\n\n`);
+      streams.push(stream);
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(streams.every(s => !s.res.destroyed));
+    const liveWS = await websocket('1000', '1000');
+    const closing = [liveWS.socket, ...streams.map(s => s.res)];
+    const closed = closing.map(connection => new Promise(resolve => { connection.on('error', () => {}); connection.once('close', resolve); }));
+    const exit = once(child, 'exit'); child.kill('SIGTERM'); await exit;
+    await Promise.all(closed);
+    console.log('PASS proxy: trusted raw UID, IPC status/ensure, two-user concurrent HTTP/WS/SSE, origin/auth/frame/cache, expected identity and shutdown');
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
+    for (const socket of allSockets) socket.destroy();
+    await Promise.all(upstreams.map(server => new Promise(resolve => server.close(resolve))));
+  }
 }
-
-(async () => {
-  let ready = false;
-  for (let i = 0; i < 90; i++) {
-    try {
-      const h = await req('/__fnos/health');
-      if (h.status === 200) { ready = true; break; }
-    } catch { /* not listening yet */ }
-    await sleep(1000);
-  }
-  check('proxy 启动且上游就绪 (/__fnos/health 200)', ready);
-  if (!ready) {
-    console.log(fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(-2000) : '(no log)');
-    cleanup(); process.exit(1);
-  }
-
-  let r = await req('/app/codebuddy/');
-  check('无管理员头 -> 403', r.status === 403, `got ${r.status}`);
-
-  r = await req('/app/codebuddy/', { ...admin, 'x-trim-isadmin': 'false' });
-  check('非管理员 -> 403', r.status === 403, `got ${r.status}`);
-
-  r = await req('/app/codebuddy/', admin);
-  check('管理员加载首页 -> 200 text/html', r.status === 200 && /html/.test(r.headers['content-type'] || ''), `got ${r.status}`);
-  check('响应无 X-Frame-Options', !('x-frame-options' in r.headers));
-
-  const assetMatch = r.body.match(/(?:src|href)="([^"]*\/assets\/[^"]+\.js)"/);
-  check('首页资源路径带网关前缀', !!assetMatch && assetMatch[1].startsWith('/app/codebuddy/assets/'), assetMatch ? assetMatch[1] : '未找到资源');
-  if (assetMatch) {
-    const assetPath = assetMatch[1];
-    r = await req(assetPath, admin);
-    check('管理员加载静态资源 -> 200', r.status === 200 && /javascript/.test(r.headers['content-type'] || ''), `got ${r.status} ${assetPath}`);
-    r = await req(assetPath, { ...admin, origin: 'http://nas.local:5666' });
-    check('网关 Host 不带端口 + 带端口 Origin -> 静态资源 200', r.status === 200, `got ${r.status} ${assetPath}`);
-    r = await req(assetPath);
-    check('无管理员头加载静态资源 -> 403', r.status === 403, `got ${r.status}`);
-  }
-
-  r = await req('/app/codebuddy/api/v1/jobs', apiHdr);
-  check('API 经代理注入 Bearer -> 200', r.status === 200, `got ${r.status} ${r.body.slice(0, 60)}`);
-
-  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, authorization: 'Bearer wrong' });
-  check('客户端伪造的 Authorization 被覆盖 -> 200', r.status === 200, `got ${r.status}`);
-
-  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, origin: 'https://evil.example' });
-  check('跨站 Origin -> 403', r.status === 403, `got ${r.status}`);
-
-  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, origin: 'http://nas.local:5666' });
-  check('同源 Origin -> 200', r.status === 200, `got ${r.status}`);
-
-  // fnOS 网关切掉 Host 端口（同源页面仍带 Origin 端口）
-  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local', origin: 'http://nas.local:5666' });
-  check('网关 Host 无端口 + 同主机 Origin -> 200', r.status === 200, `got ${r.status}`);
-
-  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local:5666', origin: 'http://nas.local:9999' });
-  check('同主机不同端口 Origin -> 403', r.status === 403, `got ${r.status}`);
-
-  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local', origin: 'http://evil.example' });
-  check('不同主机 Origin（网关 Host 无端口）-> 403', r.status === 403, `got ${r.status}`);
-
-  // FN Connect 外网访问：网关把 Host 改成 localhost，Origin 仍是 https://<fnid>.fnos.net
-  const fnc = { ...apiHdr, host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'same-origin' };
-  r = await req('/app/codebuddy/api/v1/jobs', fnc);
-  check('FN Connect Host=localhost + 同源 Origin + Sec-Fetch-Site=same-origin -> 200', r.status === 200, `got ${r.status}`);
-  r = await req('/app/codebuddy/api/v1/jobs', { ...fnc, 'sec-fetch-site': 'cross-site' });
-  check('FN Connect 跨站 Sec-Fetch-Site -> 403', r.status === 403, `got ${r.status}`);
-  const { 'sec-fetch-site': _omit, ...fncNoFetch } = fnc;
-  r = await req('/app/codebuddy/api/v1/jobs', fncNoFetch);
-  check('FN Connect Host=localhost 且无 Sec-Fetch-Site -> 403', r.status === 403, `got ${r.status}`);
-  if (assetMatch) {
-    r = await req(assetMatch[1], { ...admin, host: 'localhost', origin: 'https://demo.fnos.net', 'sec-fetch-site': 'same-origin' });
-    check('FN Connect 加载静态资源 -> 200', r.status === 200, `got ${r.status} ${assetMatch[1]}`);
-    r = await req(assetMatch[1], { ...admin, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191', 'sec-fetch-site': 'same-origin' });
-    check('飞牛 App 套壳加载静态资源 -> 200', r.status === 200, `got ${r.status} ${assetMatch[1]}`);
-  }
-
-  // 飞牛 App 套壳：页面 Origin 是 App 外壳域名，网关把 Host 改写成局域网 IP（端口也可能被去掉）
-  const appShell = { ...apiHdr, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191' };
-  r = await req('/app/codebuddy/api/v1/jobs', { ...appShell, 'sec-fetch-site': 'same-origin' });
-  check('飞牛 App 套壳 Host=局域网 IP + 同源 Origin + Sec-Fetch-Site=same-origin -> 200', r.status === 200, `got ${r.status}`);
-  r = await req('/app/codebuddy/api/v1/jobs', { ...appShell, 'sec-fetch-site': 'cross-site' });
-  check('飞牛 App 套壳跨站 Sec-Fetch-Site -> 403', r.status === 403, `got ${r.status}`);
-  r = await req('/app/codebuddy/api/v1/jobs', appShell);
-  check('飞牛 App 套壳无 Sec-Fetch-Site 且 Host 不一致 -> 403', r.status === 403, `got ${r.status}`);
-  r = await req('/app/codebuddy/api/v1/jobs', { ...appShell, host: 'nas.local', origin: 'https://cb.example' });
-  check('CB_ALLOWED_ORIGINS 普通请求 -> 200', r.status === 200, `got ${r.status}`);
-  r = await req('/app/codebuddy/api/v1/jobs', { ...apiHdr, host: 'nas.local', origin: 'http://nas.local:9999', 'sec-fetch-site': 'same-site' });
-  check('Host 无端口时同站不同源 Sec-Fetch-Site=same-site -> 403', r.status === 403, `got ${r.status}`);
-
-  // WebSocket（终端 PTY）：经代理转发；Chrome 的 WS 握手不带 Sec-Fetch-Site，FN Connect 下需按 Origin 放行
-  const ptyHdr = { ...apiHdr, 'content-type': 'application/json' };
-  const pty = await req('/app/codebuddy/api/v1/pty', ptyHdr, { method: 'POST', body: JSON.stringify({ cols: 80, rows: 24 }) });
-  let ptyId = '';
-  try { ptyId = JSON.parse(pty.body).data.sessionId || ''; } catch { /* ignore */ }
-  check('创建 PTY 会话 -> 200', pty.status === 200 && !!ptyId, `got ${pty.status} ${pty.body.slice(0, 80)}`);
-  if (ptyId) {
-    const wsPath = `/app/codebuddy/api/v1/pty/${ptyId}/ws`;
-    let status = await wsUpgrade(wsPath, { ...admin, origin: 'http://nas.local:5666' });
-    check('同源 WebSocket 升级（含网关前缀）-> 101', status === 101, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://demo.fnos.net' });
-    check('FN Connect WebSocket（Host=localhost、无 Sec-Fetch-Site）-> 101', status === 101, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://newblue.5ddd.com' });
-    check('5ddd.com WebSocket（Host=localhost、无 Sec-Fetch-Site）-> 101', status === 101, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191', 'sec-fetch-site': 'same-origin' });
-    check('飞牛 App 套壳 WebSocket（Host=局域网 IP + Sec-Fetch-Site=same-origin）-> 101', status === 101, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: '192.168.3.184', origin: 'https://office.app.5ddd.com:38191' });
-    check('飞牛 App 套壳 WebSocket（Host=局域网 IP、无 Sec-Fetch-Site、官方域名 Origin）-> 101', status === 101, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: '192.168.3.184', origin: 'https://evil.example' });
-    check('局域网 Host 跨站 WebSocket -> 403', status === 403, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://cb.example' });
-    check('CB_ALLOWED_ORIGINS WebSocket -> 101', status === 101, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'https://evil.example' });
-    check('FN Connect 跨站 WebSocket -> 403', status === 403, `got ${status}`);
-
-    status = await wsUpgrade(wsPath, { ...admin, host: 'localhost', origin: 'http://demo.fnos.net' });
-    check('FN Connect 非 HTTPS Origin WebSocket -> 403', status === 403, `got ${status}`);
-
-    await req(`/app/codebuddy/api/v1/pty/${ptyId}`, apiHdr, { method: 'DELETE' });
-  }
-
-  // SSE：先收到首块数据，且连接保持打开（不被缓冲、不被代理超时关闭）
-  const { res, r: sreq } = await req('/app/codebuddy/api/v1/jobs/events', { ...apiHdr, accept: 'text/event-stream' }, { stream: true });
-  let first = '';
-  const gotFirst = await new Promise((resolve) => {
-    const t = setTimeout(() => resolve(false), 8000);
-    res.once('data', (c) => { first = c.toString(); clearTimeout(t); resolve(true); });
-  });
-  check('SSE 首块即时到达', res.statusCode === 200 && gotFirst, `status ${res.statusCode} first=${JSON.stringify(first.slice(0, 50))}`);
-  let closed = false;
-  res.on('close', () => { closed = true; });
-  await sleep(4000);
-  check('SSE 连接保持打开', !closed);
-  sreq.destroy();
-
-  console.log(failed ? `\n${failed} 项失败` : '\n全部通过');
-  cleanup();
-  await sleep(500);
-  process.exit(failed ? 1 : 0);
-})().catch((e) => { console.error(e); cleanup(); process.exit(1); });

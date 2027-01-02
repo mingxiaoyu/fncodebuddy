@@ -13,10 +13,12 @@ It bundles the official Web UI (chat, editor, terminal) and runs persistently on
 
 ## Features
 
-- Native fpk: bundles Node 22 and WorkBuddy Code CLI, no Docker required, ready right after installation (x86 and ARM64).
+- Native fpk: depends on the App Center Node.js v24 runtime (`install_dep_apps=nodejs_v24`) and WorkBuddy Code CLI, bundles no Node, requires no Docker, and is ready right after installation (x86 and ARM64).
 - Accessible only through the fnOS **unified gateway** (`/app/codebuddy`), reusing the NAS login session; does not listen on LAN ports.
-- Entry is visible only to **administrators**; the app runs as a dedicated low-privilege user `codebuddy`.
-- Crash recovery: child processes restart automatically after unexpected exit, and conversation history is preserved.
+- The app runs as the low-privilege package account `codebuddy` with `run-as: package`, requiring no root; each authorized NAS UID gets an independent CLI instance with separate HOME, session and password.
+- The supervisor manages lifecycle, identity checks and per-instance process-group cleanup; both the gateway proxy and CLIs run as package account `codebuddy`.
+- Multi-user isolation is application-level logical isolation, not Unix filesystem isolation between NAS UIDs; grant access only to trusted users.
+- The supervisor manages recovery of failed instances; multiple users incur additional memory, process and model-resource costs.
 - Auto-update disabled (install a new fpk to upgrade).
 
 ## Installation
@@ -47,7 +49,7 @@ It bundles the official Web UI (chat, editor, terminal) and runs persistently on
 
 ### npm registry (set during installation or in App Settings; default Tencent Cloud)
 
-Used when MCP / `npx` etc. install dependencies through npm. The setting is written to `home/.npmrc` in the app data directory and injected via `npm_config_registry`.
+Used when MCP / `npx` install dependencies through npm. The package account validates and saves `wizard.env`; each independent instance receives `npm_config_registry`. Installation, upgrade and configuration no longer create or modify the legacy shared `home/.npmrc`.
 
 | Registry | URL |
 |---|---|
@@ -58,19 +60,18 @@ Used when MCP / `npx` etc. install dependencies through npm. The setting is writ
 
 ### Directories
 
-- Workspace: default workspace `codebuddy/workspace` under shared directory `codebuddy` (visible in File Manager).
-- Other directories: authorize directories in App Settings, and the app adds them to the agent's accessible scope.
-- Data: `home/.codebuddy` (account, sessions, settings) and `home/.local/share/CodeBuddyExtension/Data/Public/auth` (login credentials) under the app data directory; preserved across upgrades and restarts.
-- Uninstall: the uninstall wizard offers these choices:
-  - **Keep all data**: account login info, sessions, settings, and logs are retained and restored after reinstall.
-  - **Delete data but keep login info**: deletes session history, app settings, logs, and files under shared directory `codebuddy` (including default workspace `codebuddy/workspace`), keeping only account login credentials so reinstall does not require signing in again.
-  - **Delete all data**: clears the entire app data directory (including login credentials) and deletes files under shared directory `codebuddy` (including default workspace `codebuddy/workspace`).
-- Logs: `codebuddy-fnos.log` under the app data directory.
+- Each NAS UID uses `users/<uid>/home` (independent login, settings and global skills), `users/<uid>/workspace` (default working directory), and separate cache/tmp/logs under app data. Project skills follow the chosen project directory. Different UIDs do not share CLI login or sessions; all instances run as package account `codebuddy`.
+- Other directories are selected in the UI. Actual file access is governed by the system permissions and ACLs of low-privilege package account `codebuddy`, not the requesting NAS user's identity, and is not an additional sandbox; users can still share project files where ACLs permit.
+- Legacy shared HOME, sessions and workspaces stay in place without automatic assignment or ownership migration to any NAS user. Administrators must inspect and explicitly migrate any needed data. Existing `data-share` resources and ACLs remain unchanged and are no longer the default workspace.
+- Uninstall defaults to **keep all old and new data**. **Delete data but keep login info** retains known credential paths in legacy HOME and each UID's HOME, deleting other platform app data. **Delete all data** clears platform app data. Neither option deletes shared resources or user-selected external directories or changes their ACLs. Retained credentials do not guarantee that upstream login remains valid.
+- Supervisor log: `runtime/supervisor.log`; PID: `runtime/supervisor.pid`; package-only management socket: `control.sock`. Instance logs are under `users/<uid>/logs`. The legacy `codebuddy-fnos.log` is no longer appended to.
 
 ## Security
 
-The web terminal and agent are equivalent to **a shell on your NAS**. Grant access only to trusted administrators, and do not expose the NAS directly to the public internet.
-Access path: browser → fnOS gateway (validates login) → `app.sock` → proxy (validates admin header, performs same-origin check, injects a random internal password) → CodeBuddy on `127.0.0.1` (password authentication).
+The web terminal and agent are equivalent to **a shell as package account `codebuddy`**. Grant access only to trusted users, and do not expose the NAS directly to the public internet.
+Access path: browser → fnOS gateway (trusted login identity) → `app.sock` → package-account proxy (origin and identity checks) → supervisor validates NAS UID → that user's independent loopback CLI with its own password. The app requests no root; the supervisor starts only when application code plus the Node executable and parent paths of dependency app `nodejs_v24` are not writable by ordinary users, and management control is not exposed to the browser.
+
+This isolates sessions and data directories at the application level, not with a Unix filesystem boundary between NAS users: all instances share the low-privilege package account `codebuddy`. Grant access only to trusted users; NAS administrators and root can read app data. Multiple browsers using the same NAS account share its instance. Shared files remain accessible and mutable according to system ACLs.
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md); do not open public issues.
 
@@ -88,14 +89,14 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md); do 
 - Push a tag `v<package version>` (e.g. `v2.191.6-1`) to build and publish a Release; manually triggering `workflow_dispatch` on the default branch and filling in the version only builds without publishing a Release.
 - Every day at 02:00 Beijing time (UTC 18:00), the official npm version is checked: when an update is found, `VERSION` / `manifest` / `CHANGELOG` are updated automatically (local revision reset to `1`, package version e.g. `2.191.7-1`), committed and tagged, then the build and release are triggered.
 - Configure repository secrets `FNPACK_KEY_B64` and `FNPACK_CERT_B64` (base64 of the developer private key and certificate) to sign the package; otherwise an unsigned debug package is produced.
-- Pipeline includes: script syntax check → build → artifact verification → proxy integration test (real codebuddy) → lifecycle smoke test (real `cmd/main`).
+- The existing pipeline checks script syntax, builds and verifies artifacts, and runs two-UID proxy tests against simulated upstreams. Lifecycle and uninstall tests run only when a non-root package user and the `nodejs_v24` runtime test path are available; an explicit skip is not fnOS acceptance. Run the local browser, supervisor and control-protocol regression suite with `node --test scripts/test-proxy.js scripts/test-browser.js scripts/test-supervisor.js scripts/test-lifecycle.js`.
 
 ### Local
 
 Windows PowerShell (no Git Bash / WSL required; builds x64 `-x86.fpk` only):
 
 ```powershell
-# Requires node 22, npm, and tar (included in Windows 10 1803+)
+# Requires Node.js (build host), npm, and tar (included in Windows 10 1803+)
 # On first run, downloads the Windows fnpack to build/fnpack.exe and verifies SHA256
 powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1
 
@@ -108,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -FnpPackPath C:\p
 Linux / macOS / Git Bash:
 
 ```bash
-# Requires bash, node 22, npm, fnpack
+# Requires bash, Node.js (build host), npm, fnpack
 FNPACK=/path/to/fnpack bash scripts/build.sh          # default: x86
 FNPACK=/path/to/fnpack bash scripts/build.sh arm      # ARM64 (arm64)
 FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
@@ -120,8 +121,9 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 ## Known Limitations
 
-- The bundled Node does not include npm/npx. If you need MCP (`npx`), install the "Node.js" runtime app from App Center; this app adds it to the in-process `PATH` automatically (and creates private `node`/`npm`/`npx` shims under `bin/` in the data directory), without modifying fnOS global configuration.
-- The fnOS unified gateway's idle timeout for long connections and the login flow inside iframes need to be tested on a real device; see `TROUBLESHOOTING.md` (Chinese).
+- The runtime depends on the App Center `nodejs_v24` app (`install_dep_apps=nodejs_v24` installs/enables it automatically); no Node is bundled. npm/npx come from that dependency and are used in read-only shims under the app data directory's `node-shims/` only when the resolved tools and parent paths are not writable by ordinary users. fnOS global configuration is unchanged.
+- The app runs with `run-as: package`, without root or cgroup privileges; stopping uses managed instance process groups instead of global process matching. Multiple instances incur additional resource costs.
+- This architecture has not been validated on a real fnOS device. Trusted UID headers, permission defaults, platform target symlinks, package-mode permission mapping, long-connection timeouts and iframe login still need device testing; see `TROUBLESHOOTING.md` (Chinese).
 
 ## License
 

@@ -1,59 +1,54 @@
 #!/usr/bin/env bash
-# 在 Linux 上对暂存目录里的应用跑一遍真实的生命周期：install_callback -> status -> restart -> stop。
-# 用法：bash scripts/smoke-lifecycle.sh [应用目录，默认 build/stage-x86/app]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+[ "$(id -u)" != 0 ] || { echo 'SKIP: package-mode lifecycle requires a non-root user'; exit 0; }
+NODE_RUNTIME="/var/apps/nodejs_v24/target/bin/node"
+[ -x "$NODE_RUNTIME" ] || { echo "SKIP: requires nodejs_v24 runtime at $NODE_RUNTIME"; exit 0; }
 APP="$(cd "${1:-$ROOT/build/stage-x86/app}" && pwd)"
 CMD="$ROOT/cmd"
-TMP="$(mktemp -d)"
-trap 'bash "$CMD/main" stop >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
-fail() { echo "FAIL: $*" >&2; [ -f "$TMP/var/codebuddy-fnos.log" ] && tail -n 40 "$TMP/var/codebuddy-fnos.log" >&2; exit 1; }
-
-mkdir -p "$TMP/var" "$TMP/share/codebuddy" "$TMP/ext"
-export TRIM_APPNAME=codebuddy TRIM_APPDEST="$APP" TRIM_PKGVAR="$TMP/var"
-export TRIM_TEMP_LOGFILE="$TMP/err.log"
+TMP="$(mktemp -d "${HOME:?}/fncodebuddy-lifecycle.XXXXXX")"
+UNRELATED=""
+cleanup() {
+    bash "$CMD/main" stop >/dev/null 2>&1 || true
+    [ -z "$UNRELATED" ] || kill "$UNRELATED" 2>/dev/null || true
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; [ ! -f "$TMP/var/runtime/supervisor.log" ] || tail -n 40 "$TMP/var/runtime/supervisor.log" >&2; exit 1; }
+mkdir -p "$TMP/var/home" "$TMP/share/codebuddy/workspace" "$TMP/ext"
+echo legacy > "$TMP/var/home/keep.txt"
+echo shared > "$TMP/share/codebuddy/workspace/keep.txt"
+export TRIM_APPNAME=codebuddy TRIM_APPDEST="$APP" TRIM_PKGVAR="$TMP/var" TRIM_USERNAME="$(id -un)"
 export TRIM_DATA_SHARE_PATHS="$TMP/share/codebuddy" TRIM_DATA_ACCESSIBLE_PATHS="$TMP/ext"
-export wizard_permission_mode=acceptEdits wizard_retention_days=30
-export wizard_npm_registry=https://registry.npmmirror.com/
-
-echo "-- install_callback（会拉起服务）"
+export wizard_permission_mode=acceptEdits wizard_retention_days=30 wizard_npm_registry=https://registry.npmmirror.com/
+NODE="$NODE_RUNTIME"; CONTROL="$TMP/var/control.sock"
 bash "$CMD/install_callback"
-bash "$CMD/main" status || fail "install_callback 后服务未运行"
-
-NODE="$APP/node/bin/node"; SOCK="$APP/app.sock"
-"$NODE" "$APP/gateway/ctl.js" "$SOCK" health || fail "health 检查失败"
-N="$("$NODE" "$APP/gateway/ctl.js" "$SOCK" jobs)" || fail "jobs 查询失败"
-echo "运行中任务数: $N"
-
-echo "-- 配置是否按向导值传入"
-grep -q 'workspace=' "$TMP/var/codebuddy-fnos.log" || fail "日志中没有工作区路径"
-grep -q "workspace=$TMP/share/codebuddy/workspace" "$TMP/var/codebuddy-fnos.log" || fail "工作区未使用 data-share 声明的 codebuddy/workspace 目录"
-grep -q 'perm=acceptEdits retention=30 npm_registry=https://registry.npmmirror.com/' "$TMP/var/codebuddy-fnos.log" || fail "日志中没有向导参数"
-grep -qx 'registry=https://registry.npmmirror.com/' "$TMP/var/home/.npmrc" || fail "home/.npmrc 未写入 NPM 镜像源"
-grep -q "add_dirs=$TMP/ext" "$TMP/var/codebuddy-fnos.log" || fail "授权目录没有传入 --add-dir"
-PW_MODE="$(stat -c '%a' "$TMP/var/gateway.pw")"
-[ "$PW_MODE" = "600" ] || fail "gateway.pw 权限应为 600，实际 $PW_MODE"
-[ -S "$SOCK" ] || fail "app.sock 不存在或不是 socket"
-
-echo "-- start 幂等"
-bash "$CMD/main" start | grep -q 'already running' || fail "重复 start 应提示 already running"
-
-echo "-- restart"
+bash "$CMD/main" status || fail 'install did not start supervisor'
+"$NODE" "$APP/gateway/ctl.js" "$CONTROL" health || fail health
+"$NODE" "$APP/gateway/ctl.js" "$APP/app.sock" health || fail 'proxy health'
+[ "$("$NODE" "$APP/gateway/ctl.js" "$CONTROL" jobs)" = 0 ] || fail 'empty jobs count'
+[ "$(stat -c %a "$CONTROL")" = 600 ] || fail 'control socket permissions'
+[ "$(stat -c %a "$TMP/var/runtime")" = 700 ] || fail 'runtime permissions'
+[ -f "$TMP/var/home/keep.txt" ] && [ ! -f "$TMP/var/home/.npmrc" ] || fail 'legacy HOME modified'
+[ -f "$TMP/share/codebuddy/workspace/keep.txt" ] || fail 'legacy workspace modified'
+PID="$(cat "$TMP/var/runtime/supervisor.pid")"
+tr '\0' '\n' < "/proc/$PID/environ" > "$TMP/environment"
+for key in HOME GW_PW_FILE CB_PORT CB_ADD_DIRS NODE_OPTIONS NODE_PATH; do
+    if grep -q "^$key=" "$TMP/environment"; then fail "shared/injected env $key"; fi
+done
+grep -Fxq "CB_DATA_DIR=$TMP/var" "$TMP/environment" || fail 'data env'
+grep -Fxq 'CB_PERM=acceptEdits' "$TMP/environment" || fail 'permission env'
+bash "$CMD/main" start | grep -q 'already running' || fail 'idempotence'
+"$NODE" -e 'process.title="codebuddy --serve unrelated"; setInterval(()=>{},1000)' &
+UNRELATED=$!
+printf '%s\n' "$UNRELATED" > "$TMP/var/runtime/supervisor.pid"
+if bash "$CMD/main" stop; then fail 'unrelated PID accepted'; fi
+kill -0 "$UNRELATED" || fail 'unrelated process killed'
+printf '%s\n' "$PID" > "$TMP/var/runtime/supervisor.pid"
 bash "$CMD/main" restart
-"$NODE" "$APP/gateway/ctl.js" "$SOCK" health || fail "restart 后 health 失败"
-
-echo "-- 崩溃自愈：杀掉 codebuddy 子进程，supervisor 应在数秒内拉起"
-# codebuddy --serve 会改写 process.title，Linux 下 cmdline 变为
-# "CodeBuddy Serve: codebuddy --serve ..."，按完整路径匹配已失效，改为匹配命令名+参数。
-CB_PAT='codebuddy --serve'
-pkill -f -- "$CB_PAT" || fail "找不到 codebuddy 子进程"
-sleep 2
-for _ in $(seq 1 60); do "$NODE" "$APP/gateway/ctl.js" "$SOCK" health 2>/dev/null && OK=1 && break; sleep 1; done
-[ "${OK:-0}" = 1 ] || fail "子进程被杀后没有自愈"
-
-echo "-- stop"
+"$NODE" "$APP/gateway/ctl.js" "$CONTROL" health || fail 'restart health'
 bash "$CMD/main" stop
-if bash "$CMD/main" status; then fail "stop 后 status 应返回非 0"; fi
-[ ! -e "$SOCK" ] || fail "stop 后 app.sock 仍在"
-if pgrep -f -- "$CB_PAT" >/dev/null; then fail "stop 后仍有 codebuddy 进程"; fi
-echo "OK: 生命周期冒烟测试通过"
+if bash "$CMD/main" status; then fail 'stop status'; fi
+[ ! -e "$CONTROL" ] && [ ! -e "$APP/app.sock" ] || fail 'sockets retained'
+kill -0 "$UNRELATED" || fail 'stop killed unrelated CLI'
+echo 'OK: package supervisor lifecycle, clean env and unrelated-process safety'

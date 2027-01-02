@@ -1,135 +1,95 @@
 #!/bin/bash
-# CodeBuddy Code 启停控制。用法：main {start|stop|status|restart}
 set -uo pipefail
-
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=_lib.sh
 . "${DIR}/_lib.sh"
-cb_resolve_paths
+cb_resolve_paths || exit 1
+umask 077
 
-fail() {
-    echo "ERROR: $*" >&2
-    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$*" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null
-    cb_log "ERROR: $*"
-    return 1
-}
+fail() { echo "ERROR: $*" >&2; return 1; }
 
 start() {
-    mkdir -p "${DATA_DIR}" "${DATA_DIR}/home" 2>/dev/null
-    # 日志超过 10MB 时滚动一次
-    if [ -f "${LOG}" ] && [ "$(wc -c < "${LOG}" 2>/dev/null || echo 0)" -gt 10485760 ]; then
-        mv -f "${LOG}" "${LOG}.1" 2>/dev/null
+    cb_prepare_code || { fail "应用代码或 Node.js v24 运行时（nodejs_v24）不可信（父链不可被普通用户写入，目标树不得含符号链接）"; return 1; }
+    cb_prepare_data || { fail "应用数据父链、runtime 或日志不安全"; return 1; }
+    if cb_running; then echo "already running (pid $(cat "$PID_FILE"))"; return 0; fi
+    if [ -e "$PID_FILE" ]; then
+        local old_pid
+        old_pid="$(cat "$PID_FILE")"
+        case "$old_pid" in ''|*[!0-9]*) fail "无效 PID 记录，拒绝覆盖"; return 1 ;; esac
+        if kill -0 "$old_pid" 2>/dev/null; then fail "PID 不属于本应用 supervisor，拒绝覆盖"; return 1; fi
     fi
-    cb_log "=== start (user=$(id -un), app=${REAL_APP_DIR}) ==="
-
-    [ -x "${NODE_BIN}" ] || { fail "缺少可执行文件 ${NODE_BIN}"; return 1; }
-    [ -f "${CB_BIN}" ] || { fail "缺少 CodeBuddy 程序 ${CB_BIN}"; return 1; }
-    [ -f "${PROXY_JS}" ] || { fail "缺少网关代理 ${PROXY_JS}"; return 1; }
-
-    if cb_running; then
-        echo "already running (pid $(cat "${PID_FILE}"))"
-        return 0
-    fi
-    rm -f "${PID_FILE}" "${SOCK}" "${DATA_DIR}/crash.log"
-
-    cb_load_settings
-    cb_apply_npm_registry
-    cb_resolve_workspace
-    cb_resolve_add_dirs
-    cb_pick_port || { fail "找不到可用的内部端口（18790-18830 均被占用）"; return 1; }
-
-    cd "${WORKSPACE}" || { fail "无法进入工作目录 ${WORKSPACE}"; return 1; }
-
-    cb_collect_node_dirs
-    cb_ensure_node_shims
-    # 全部只作用于本进程及其子进程：内置 node 优先，附加 fnOS Node.js 运行时应用（npm/npx）
-    export PATH="${NODE_SHIM_DIR:+${NODE_SHIM_DIR}:}${NODE_DIRS}:${PATH:-/usr/local/bin:/usr/bin:/bin}"
-    export CB_NODE_BIN="${NODE_BIN}" CB_NODE_SHIM_DIR="${NODE_SHIM_DIR}"
-    export HOME="${DATA_DIR}/home"
-    export TERM="xterm-256color"
-    export GW_SOCK="${SOCK}"
-    export GW_PW_FILE="${DATA_DIR}/gateway.pw"
-    export CB_BIN CB_LOG="${LOG}" CB_CRASH_LOG="${DATA_DIR}/crash.log"
-    export CB_BASE_PATH="/app/codebuddy"
-
-    cb_log "workspace=${WORKSPACE} port=${CB_PORT} perm=${CB_PERM} retention=${CB_RETENTION_DAYS} npm_registry=${CB_NPM_REGISTRY} add_dirs=${CB_ADD_DIRS:-none}"
-
-    local runner=()
-    if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ]; then
-        runner=(runuser -u "${TRIM_USERNAME}" --)
-    fi
+    [ ! -e "$CONTROL_SOCK" ] && [ ! -L "$CONTROL_SOCK" ] || { fail "存在旧控制 socket，请检查 supervisor 状态"; return 1; }
+    cb_load_settings && cb_ensure_node_shims || { fail "无法安全准备应用设置或 Node shim"; return 1; }
+    cb_log "=== start supervisor (app=${REAL_APP_DIR}, user=$(id -un)) ===" || return 1
+    cd "$REAL_APP_DIR" || return 1
     local detach=()
     command -v setsid >/dev/null 2>&1 && detach=(setsid)
-
-    nohup ${detach[@]+"${detach[@]}"} ${runner[@]+"${runner[@]}"} "${NODE_BIN}" "${PROXY_JS}" >> "${LOG}" 2>&1 < /dev/null &
-    echo "$!" > "${PID_FILE}"
-    local pid
-    pid="$(cat "${PID_FILE}")"
-
-    # 首次冷启动较慢，最多等 90 秒
-    local i
+    # A clean environment prevents shared HOME, shell configuration and Node preload injection.
+    nohup "${detach[@]}" env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+        GW_SOCK="$SOCK" CB_CONTROL_SOCK="$CONTROL_SOCK" CB_DATA_DIR="$DATA_DIR" \
+        CB_BIN="$CB_BIN" CB_BASE_PATH=/app/codebuddy CB_LOG="$LOG" \
+        CB_NODE_BIN="$NODE_BIN" CB_NODE_SHIM_DIR="$NODE_SHIM_DIR" \
+        CB_PACKAGE_GROUP_GID="${CB_PKG_GID:-}" \
+        CB_PERM="$CB_PERM" CB_RETENTION_DAYS="$CB_RETENTION_DAYS" CB_NPM_REGISTRY="$CB_NPM_REGISTRY" \
+        CB_PROXY_BOOTSTRAP="$CB_PROXY_BOOTSTRAP" \
+        CB_ALLOWED_ORIGINS="${CB_ALLOWED_ORIGINS:-}" \
+        "$NODE_BIN" "$SUPERVISOR_JS" >> "$LOG" 2>&1 < /dev/null &
+    local pid=$! i
+    printf '%s\n' "$pid" > "$PID_FILE" || return 1
     for i in $(seq 1 90); do
-        if ! kill -0 "${pid}" 2>/dev/null; then
-            rm -f "${PID_FILE}"
-            fail "CodeBuddy 启动后立即退出，详见 ${LOG}"
-            return 1
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f -- "$PID_FILE"
+            fail "supervisor 启动后退出，详见 $LOG"; return 1
         fi
-        if "${NODE_BIN}" "${CTL_JS}" "${SOCK}" health 2>/dev/null; then
-            echo "started (pid ${pid}, port ${CB_PORT})"
-            cb_log "started OK pid=${pid} port=${CB_PORT}"
-            return 0
+        if cb_running && env -i PATH=/usr/bin:/bin "$NODE_BIN" "$CTL_JS" "$CONTROL_SOCK" health 2>/dev/null; then
+            echo "started (supervisor pid $pid)"; return 0
         fi
         sleep 1
     done
-    fail "健康检查超时，详见 ${LOG}"
+    fail "supervisor 健康检查超时，详见 $LOG"
     stop >/dev/null 2>&1
     return 1
 }
 
 stop() {
-    if [ -f "${PID_FILE}" ]; then
-        local pid
-        pid="$(cat "${PID_FILE}" 2>/dev/null)"
-        if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-            # proxy 收到 TERM 后会优雅停止 codebuddy（最长约 20s 落盘会话）
-            kill -TERM "${pid}" 2>/dev/null
-            local i
-            for i in $(seq 1 30); do
-                kill -0 "${pid}" 2>/dev/null || break
-                sleep 1
-            done
-            kill -0 "${pid}" 2>/dev/null && kill -KILL "${pid}" 2>/dev/null
+    cb_prepare_code || { fail "应用执行代码不可信，拒绝运行控制客户端"; return 1; }
+    cb_prepare_data || { fail "应用 runtime 不安全，拒绝停止"; return 1; }
+    local pid="" i
+    if cb_running; then
+        pid="$(cat "$PID_FILE")"
+        env -i PATH=/usr/bin:/bin "$NODE_BIN" "$CTL_JS" "$CONTROL_SOCK" stop >/dev/null 2>&1 || true
+        if cb_running; then kill -TERM "$pid" 2>/dev/null || true; fi
+        for i in $(seq 1 40); do cb_running || break; sleep 1; done
+        if cb_running; then
+            fail "supervisor 未退出；保留 PID 和控制 socket，避免仍有受管实例"; return 1
         fi
-        rm -f "${PID_FILE}"
+    elif [ -e "$PID_FILE" ]; then
+        pid="$(cat "$PID_FILE")"
+        case "$pid" in ''|*[!0-9]*) fail "无效 PID 记录，拒绝清理"; return 1 ;; esac
+        if [ "$pid" -le 1 ] || kill -0 "$pid" 2>/dev/null; then
+            fail "PID 不属于本应用 supervisor，拒绝发送信号"; return 1
+        fi
     fi
-    # 兜底：清理可能残留的 codebuddy 服务进程（孤儿，PPID=1）。
-    # 1) 不加 `-u "$(id -u)"`：codebuddy 子进程以应用专用用户运行，与执行本脚本的用户不同，
-    #    按当前用户匹配会漏杀。
-    # 2) 不按完整 CB_BIN 路径匹配：--serve 启动后上游会改写 process.title，
-    #    Linux 下 /proc/<pid>/cmdline 变为 "CodeBuddy Serve: codebuddy --serve ..."（只剩 basename）。
-    pkill -f -- 'codebuddy --serve' 2>/dev/null || true
-    # 再按应用专用用户名 codebuddy 兜底一次（该用户不存在时忽略）。
-    if command -v pkill >/dev/null 2>&1; then
-        pkill -u codebuddy -f -- 'codebuddy --serve' 2>/dev/null || true
+    if [ -n "$pid" ]; then
+        if [ -e "$CONTROL_SOCK" ] || [ -L "$CONTROL_SOCK" ] || [ -e "$SOCK" ] || [ -L "$SOCK" ]; then
+            fail "supervisor 资源清理未完成；保留 PID 供管理员检查"; return 1
+        fi
+        rm -f -- "$PID_FILE"
     fi
-    rm -f "${SOCK}"
-    cb_log "stopped"
-    echo "stopped"
+    cb_log "stopped" || return 1
+    echo stopped
 }
 
 status() {
-    if cb_running; then
-        echo "running (pid $(cat "${PID_FILE}"))"
-        return 0
-    fi
-    echo "stopped"
-    return 3
+    cb_prepare_data || { echo stopped; return 3; }
+    if cb_running; then echo "running (supervisor pid $(cat "$PID_FILE"))"; return 0; fi
+    echo stopped; return 3
 }
 
 case "${1:-}" in
-    start)   start ;;
-    stop)    stop ;;
-    status)  status ;;
-    restart) stop; sleep 1; start ;;
+    start) start ;;
+    stop) stop ;;
+    status) status ;;
+    restart) stop && start ;;
     *) echo "用法: $0 {start|stop|status|restart}" >&2; exit 1 ;;
 esac

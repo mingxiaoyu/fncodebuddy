@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: 脚本语法与配置检查
+        run: |
+          set -euo pipefail
+          for f in cmd/* scripts/*.sh; do bash -n "$f"; done
+          for f in app/gateway/*.js scripts/*.js; do node --check "$f"; done
+          for f in config/privilege config/resource wizard/install wizard/config wizard/uninstall app/ui/config; do
+            node -e "JSON.parse(require('fs').readFileSync('$f','utf8'))"
+          done
+
+      - name: Node 回归测试
+        run: node --test scripts/test-proxy.js scripts/test-browser.js scripts/test-supervisor.js scripts/test-lifecycle.js
+
+      - name: 安装设置脚本测试
+        run: bash scripts/test-settings.sh
+
+      - name: 准备 nodejs_v24 运行时测试路径
+        run: |
+          sudo mkdir -p /var/apps/nodejs_v24/target/bin
+          sudo cp "$(readlink -f "$(command -v node)")" /var/apps/nodejs_v24/target/bin/node
+          sudo chown root:root /var/apps/nodejs_v24 /var/apps/nodejs_v24/target /var/apps/nodejs_v24/target/bin /var/apps/nodejs_v24/target/bin/node
+          sudo chmod 0755 /var/apps/nodejs_v24 /var/apps/nodejs_v24/target /var/apps/nodejs_v24/target/bin /var/apps/nodejs_v24/target/bin/node
+
+      - name: 卸载清理测试（package 用户）
+        run: bash scripts/test-uninstall.sh

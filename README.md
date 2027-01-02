@@ -13,10 +13,12 @@
 
 ## 特性
 
-- 原生 fpk：内置 Node 22 与 WorkBuddy Code CLI，不依赖 Docker，安装即用（支持 x86 与 ARM64）。
+- 原生 fpk：依赖应用中心 Node.js v24 运行时（`install_dep_apps=nodejs_v24`）与 WorkBuddy Code CLI，不内置 Node，不依赖 Docker，安装即用（支持 x86 与 ARM64）。
 - 仅通过飞牛**统一网关**访问（`/app/codebuddy`），复用 NAS 登录态；不监听局域网端口。
-- 入口仅**管理员**可见，应用以专用低权限用户 `codebuddy` 运行。
-- 崩溃自愈：子进程异常退出后自动重启，历史会话保留。
+- 应用以 `run-as: package` 的低权限包账号 `codebuddy` 运行，不需要 root；每个获准 NAS 用户按网关可信 UID 使用独立 CLI 实例、独立 HOME/会话/密码。
+- supervisor 负责生命周期、身份校验与实例进程组清理；网关代理与 CLI 均在包账号 `codebuddy` 下运行。
+- 多用户隔离是应用层逻辑隔离，不是不同 NAS UID 之间的 Unix 文件系统强制隔离；只授权可信用户。
+- 子实例异常退出后由 supervisor 管理恢复，历史会话保留；多人实例会增加内存、进程与模型资源开销。
 - 关闭自动更新（升级请安装新的 fpk）。
 
 ## 安装
@@ -47,7 +49,7 @@
 
 ### npm 镜像源（安装或"应用设置"里修改，默认腾讯云）
 
-MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；设置写入应用数据目录的 `home/.npmrc` 并注入 `npm_config_registry`。
+MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；包账号只校验并保存 `wizard.env`，由每个独立实例注入 `npm_config_registry`。安装、升级与设置不再创建或修改旧共享 `home/.npmrc`。
 
 | 镜像源 | 地址 |
 |---|---|
@@ -58,19 +60,18 @@ MCP / `npx` 等通过 npm 安装依赖时使用所选镜像源；设置写入应
 
 ### 目录
 
-- 工作区：共享目录 `codebuddy` 下的默认工作区 `codebuddy/workspace`（可在文件管理器里看到）。
-- 其它目录：在应用设置里**授权目录**，应用会把这些目录加入 Agent 的可访问范围。
-- 数据：应用数据目录下的 `home/.codebuddy`（账号、会话、设置）与 `home/.local/share/CodeBuddyExtension/Data/Public/auth`（登录凭据），升级和重启不丢失。
-- 卸载：卸载向导可选择：
-  - **保留全部数据**：账号登录信息、会话、设置与日志保留，重装后可恢复。
-  - **删除数据，但保留登录信息**：删除会话历史、应用设置、日志与共享目录 `codebuddy`（含默认工作区 `codebuddy/workspace`）内文件，仅保留账号登录凭据，重装后无需重新登录。
-  - **删除全部数据**：清空应用数据目录全部内容（含登录凭据），并删除共享目录 `codebuddy`（含默认工作区 `codebuddy/workspace`）内文件。
-- 日志：应用数据目录下的 `codebuddy-fnos.log`。
+- 每个 NAS UID 使用应用数据目录下的 `users/<uid>/home`（独立登录、设置、全局 skills）、`users/<uid>/workspace`（默认工作目录），以及独立 cache/tmp/logs；项目级 skills 随所选项目目录管理。不同 UID 不共享 CLI 登录态或会话；所有实例均以包账号 `codebuddy` 运行。
+- 其它目录由界面选择，实际文件访问能力取决于低权限包账号 `codebuddy` 的系统权限与 ACL，而不是发起请求的 NAS 用户身份；应用的目录选择不是额外的系统授权或安全沙箱。同一共享目录的使用者仍可能通过 ACL 共享项目文件。
+- 旧 `home`、旧会话、旧默认工作区原位保留，不自动分配给任意 NAS 用户、不迁移所有权；如需取回，由 NAS 管理员明确检查和迁移。已有 `data-share` 资源及其 ACL 保留，不再作为默认工作目录。
+- 卸载默认**保留全部新旧数据**。**删除数据但保留登录信息**仅保留旧 HOME 和各 UID HOME 内已知凭据路径，删除平台应用数据目录中的其它内容；**删除全部数据**清空平台应用数据目录。两种删除均不触碰旧共享资源或用户选择的外部目录，不修改其 ACL；凭据保留不保证上游登录仍有效。
+- supervisor 日志：`runtime/supervisor.log`；PID：`runtime/supervisor.pid`；仅包账号可访问的管理 socket：`control.sock`。每个实例的日志在 `users/<uid>/logs`，旧 `codebuddy-fnos.log` 不再被追加。
 
 ## 安全
 
-Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理员使用，不要把 NAS 直接暴露到公网。
-访问链路：浏览器 → 飞牛网关（校验登录）→ `app.sock` → 代理（校验管理员头、同源校验、注入随机内部密码）→ `127.0.0.1` 上的 CodeBuddy（密码鉴权）。
+Web 终端和 Agent 等同于 **低权限包账号 `codebuddy` 的 shell**。请只授权可信用户，不要把 NAS 直接暴露到公网。
+访问链路：浏览器 → 飞牛网关（可信登录身份）→ `app.sock` → 包账号代理（同源与身份校验）→ supervisor 校验 NAS UID → 对应用户独立的 loopback CLI（实例独立密码）。应用不请求 root；supervisor 仅在应用代码及依赖应用 `nodejs_v24` 的 Node 可执行文件与父链不可被普通用户写入时启动，管理控制 socket 不对浏览器开放。
+
+这是应用层的会话与数据目录隔离，不是普通 NAS 用户之间的 Unix 文件系统强制边界：所有实例共享低权限包账号 `codebuddy`，请只授权可信用户；NAS 管理员和 root 可读取应用数据。同一 NAS 账号的多个浏览器会共享该账号实例，系统 ACL 允许访问的共享文件仍可互相影响。
 
 漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，不要提交公开 Issue。
 
@@ -88,14 +89,14 @@ Web 终端和 Agent 等同于 **NAS 上的 shell**。请只授权信任的管理
 - 打 tag `v<包版本>`（如 `v2.191.6-1`）：自动构建并发布 Release；在默认分支手动触发 `workflow_dispatch` 并填写版本只构建，不发布 Release。
 - 每天北京时间 02:00（UTC 18:00）自动检查官方 npm 版本：发现更新后自动修改 `VERSION` / `manifest` / `CHANGELOG`（本地小版本重置为 `1`，包版本如 `2.191.7-1`）、提交并打 tag，再触发构建发布。
 - 配置仓库 secrets `FNPACK_KEY_B64`、`FNPACK_CERT_B64`（开发者私钥与证书的 base64）则签名打包；不配置则产出无签名调试包。
-- 流程包含：脚本语法检查 → 构建 → 产物校验 → 代理集成测试（真实 codebuddy）→ 生命周期冒烟测试（真实 `cmd/main`）。
+- 现有构建流程包含脚本语法检查、构建、产物校验和代理双 UID 测试（模拟上游）。生命周期与卸载测试只在具备非 root 包用户和 `nodejs_v24` 运行时测试路径时执行，否则明确跳过；这不替代 fnOS 实机验收。浏览器、supervisor 和控制协议的本地回归可运行 `node --test scripts/test-proxy.js scripts/test-browser.js scripts/test-supervisor.js scripts/test-lifecycle.js`。
 
 ### 本地
 
 Windows PowerShell（无需 Git Bash / WSL，只构建 x64 `-x86.fpk`）：
 
 ```powershell
-# 需要 node 22、npm、tar（Windows 10 1803+ 自带）
+# 需要 Node.js（构建机）、npm、tar（Windows 10 1803+ 自带）
 # 首次运行自动下载 Windows 版 fnpack 到 build/fnpack.exe，并校验 SHA256
 powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1
 
@@ -108,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-x64.ps1 -FnpPackPath C:\p
 Linux / macOS / Git Bash：
 
 ```bash
-# 需要 bash、node 22、npm、fnpack
+# 需要 bash、Node.js（构建机）、npm、fnpack
 FNPACK=/path/to/fnpack bash scripts/build.sh          # 默认 x86
 FNPACK=/path/to/fnpack bash scripts/build.sh arm      # ARM64（arm64）
 FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
@@ -120,8 +121,9 @@ FNPACK=/path/to/fnpack bash scripts/build.sh all      # x86 + ARM64
 
 ## 已知限制
 
-- 内置 Node 不含 npm/npx。需要 MCP（`npx`）时，请在应用中心另装"Node.js"运行时应用，本应用会自动把它加入进程内 `PATH`（并在数据目录 `bin/` 建私有 `node`/`npm`/`npx` shim），无需修改 fnOS 全局配置。
-- 飞牛统一网关对长连接的空闲超时、iframe 内的登录流程需在设备上实测，见 `TROUBLESHOOTING.md`。
+- 运行时依赖应用中心 `nodejs_v24`（`install_dep_apps=nodejs_v24` 自动安装/启用），包内不再内置 Node。npm/npx 由该依赖提供，仅当真实工具及父链不可被普通用户写入时才用于应用数据目录内只读 `node-shims/`，不修改 fnOS 全局配置。
+- 应用以 `run-as: package` 运行，无 root/cgroup 权限；停止时使用受管实例进程组清理，不依赖全局进程匹配。多用户实例增加资源开销。
+- 本次架构尚未在 fnOS 实机验证；可信 UID 头、权限默认值、target 平台符号链接、package 运行权限映射、网关长连接与 iframe 登录都需实测，见 `TROUBLESHOOTING.md`。
 
 ## 许可证
 

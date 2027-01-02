@@ -28,7 +28,8 @@ for f in main _lib.sh install_init install_callback upgrade_init upgrade_callbac
          uninstall_init uninstall_callback config_init config_callback; do
     grep -qx "cmd/$f" "$T/pkg.txt" || fail "缺少 cmd/$f"
 done
-for f in node/bin/node gateway/proxy.js gateway/ctl.js ui/config ui/images/icon_64.png \
+if grep -qx 'node/bin/node' "$T/app.txt"; then fail "app.tgz 不应内置 Node"; fi
+for f in gateway/proxy.js gateway/ctl.js ui/config ui/images/icon_64.png \
          codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy \
          codebuddy/node_modules/@tencent-ai/codebuddy-code/dist/codebuddy-headless.js; do
     grep -qx "$f" "$T/app.txt" || fail "app.tgz 缺少 $f"
@@ -45,7 +46,7 @@ echo "-- 可执行位（owner x）"
 for f in cmd/main cmd/install_callback cmd/_lib.sh; do
     grep -E " ${f}\$" "$T/pkg-v.txt" | grep -qE '^-..x' || fail "$f 无可执行位"
 done
-for f in node/bin/node gateway/proxy.js codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy; do
+for f in gateway/proxy.js codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy; do
     grep -E " ${f}\$" "$T/app-v.txt" | grep -qE '^-..x' || fail "app/$f 无可执行位"
 done
 
@@ -70,8 +71,8 @@ echo "-- ELF 架构（${PLATFORM}，期望 e_machine=${EXPECT_MACHINE}）"
 PTY="codebuddy/node_modules/@lydell/node-pty-linux-${NPM_CPU}/prebuilds/linux-${NPM_CPU}/pty.node"
 RG="codebuddy/node_modules/@tencent-ai/codebuddy-code/vendor/ripgrep/${NPM_CPU}-linux/rg"
 SANDBOX="codebuddy/node_modules/@tencent-ai/sandbox-cli-linux-${NPM_CPU}/bin/sandbox-cli"
-tar -xzf "$T/app.tgz" -C "$T" node/bin/node "$PTY" "$RG" "$SANDBOX"
-node - "$T" "$EXPECT_MACHINE" node/bin/node "$PTY" "$RG" "$SANDBOX" <<'NODE' || fail "原生二进制不是 ${PLATFORM} ELF"
+tar -xzf "$T/app.tgz" -C "$T" "$PTY" "$RG" "$SANDBOX"
+node - "$T" "$EXPECT_MACHINE" "$PTY" "$RG" "$SANDBOX" <<'NODE' || fail "原生二进制不是 ${PLATFORM} ELF"
 const fs = require('node:fs');
 const path = require('node:path');
 const [root, expectHex, ...files] = process.argv.slice(2);
@@ -89,4 +90,5 @@ echo "-- manifest"
 grep -qE "^platform[[:space:]]*=[[:space:]]*${PLATFORM}[[:space:]]*\$" "$T/manifest" || fail "platform 不是 ${PLATFORM}"
 grep -qE "^version[[:space:]]*=[[:space:]]*${VER}[[:space:]]*\$" "$T/manifest" || fail "version 与期望 ${VER} 不一致"
 grep -qE '^appname[[:space:]]*=[[:space:]]*codebuddy[[:space:]]*$' "$T/manifest" || fail "appname 不正确"
+grep -qE '^install_dep_apps[[:space:]]*=[[:space:]]*nodejs_v24[[:space:]]*$' "$T/manifest" || fail "未声明 install_dep_apps=nodejs_v24"
 echo "OK: $FPK"

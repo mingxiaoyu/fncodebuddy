@@ -3,5 +3,5 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_lib.sh
 . "${DIR}/_lib.sh"
 cb_resolve_paths
-"${DIR}/main" stop >/dev/null 2>&1
+"${DIR}/main" stop || exit 1
 exit 0

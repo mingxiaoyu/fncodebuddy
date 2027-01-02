@@ -1,212 +1,95 @@
 #!/bin/bash
-# 卸载清理后：按向导选择保留全部数据、删除数据但保留登录信息，或删除全部数据；只清空平台管理的目录内容，不删除目录本身。
 set -uo pipefail
-
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=_lib.sh
 . "${DIR}/_lib.sh"
-cb_resolve_paths
-
-# 登录信息可能所在的位置（相对应用数据目录 / HOME）；删除数据时可选择仅保留这些路径。
-CB_LOGIN_KEEP_PATHS=(
-    "home/.local/share/CodeBuddyExtension/Data/Public/auth"
-    "home/.codebuddy/auth"
-    "home/.codebuddy/auth.json"
-    "home/.codebuddy/.credentials.json"
-    "home/.codebuddy/credentials.json"
-    ".local/share/CodeBuddyExtension/Data/Public/auth"
-    ".codebuddy/auth"
-    ".codebuddy/auth.json"
-    ".codebuddy/.credentials.json"
-    ".codebuddy/credentials.json"
-)
-
-# 清空目录内容（含隐藏文件），目录本身保留给平台管理。
-delete_contents() {
-    local d="$1"
-    [ -n "$d" ] || return 1
-    [ "$d" != "/" ] || return 1
-    [ -d "$d" ] || return 0
-    rm -rf -- "$d"/* "$d"/.[!.]* "$d"/..?* 2>/dev/null || true
-    [ -z "$(ls -A -- "$d" 2>/dev/null)" ]
-}
-
-# 清空目录内容（含隐藏文件），但跳过需要保留的路径（登录信息暂存目录、嵌套声明的共享目录等）。
-delete_contents_except() {
-    local d="$1"; shift
-    local entry keep skip rc=0
-    [ -n "$d" ] || return 1
-    [ "$d" != "/" ] || return 1
-    [ -d "$d" ] || return 0
-    for entry in "$d"/* "$d"/.[!.]* "$d"/..?*; do
-        [ -e "$entry" ] || [ -L "$entry" ] || continue
-        skip=0
-        for keep in "$@"; do
-            if [ -n "$keep" ] && [ "$entry" = "$keep" ]; then skip=1; break; fi
-        done
-        [ "$skip" -eq 1 ] && continue
-        rm -rf -- "$entry" 2>/dev/null || rc=1
-    done
-    return "$rc"
-}
-
-delete_app_dir() {
-    local d="$1"
-    [ -n "$d" ] || return 1
-    [ -d "$d" ] || return 0
-    # 仅允许操作本应用的数据目录，避免异常环境变量导致误删。
-    if [ "$(basename -- "$d")" != "${APP_NAME}" ]; then
-        echo "跳过非本应用目录：$d" >&2
-        return 1
-    fi
-    delete_contents "$d"
-}
-
-delete_app_dir_keep_login() {
-    local d="${1%/}"
-    [ -n "$d" ] || return 1
-    [ "$d" != "/" ] || return 1
-    [ -d "$d" ] || return 0
-    if [ "$(basename -- "$d")" != "${APP_NAME}" ]; then
-        echo "跳过非本应用目录：$d" >&2
-        return 1
-    fi
-
-    local rel src stage="" rc=0 restore_failed=0
-    local -a staged=()
-    # 先把登录信息复制到目录内临时暂存目录，再清空其余内容；暂存失败则不删除原数据。
-    for rel in "${CB_LOGIN_KEEP_PATHS[@]}"; do
-        src="$d/$rel"
-        [ -e "$src" ] || [ -L "$src" ] || continue
-        if [ -z "$stage" ]; then
-            stage="$(mktemp -d "${d}/.keep-login.XXXXXX" 2>/dev/null)" || {
-                echo "未能创建登录信息暂存目录，未删除：$d" >&2
-                return 1
-            }
-        fi
-        mkdir -p -- "$stage/$(dirname -- "$rel")" 2>/dev/null || {
-            echo "未能暂存登录信息：$src" >&2
-            rm -rf -- "$stage" 2>/dev/null || true
-            return 1
-        }
-        if ! cp -a -- "$src" "$stage/$rel" 2>/dev/null; then
-            echo "未能暂存登录信息：$src" >&2
-            rm -rf -- "$stage" 2>/dev/null || true
-            return 1
-        fi
-        staged+=("$rel")
-    done
-
-    delete_contents_except "$d" "$stage" || rc=1
-
-    for rel in ${staged[@]+"${staged[@]}"}; do
-        mkdir -p -- "$d/$(dirname -- "$rel")" 2>/dev/null || { restore_failed=1; continue; }
-        cp -a -- "$stage/$rel" "$d/$rel" 2>/dev/null || restore_failed=1
-    done
-    if [ "$restore_failed" -eq 0 ]; then
-        [ -z "$stage" ] || rm -rf -- "$stage" 2>/dev/null || true
-    else
-        echo "警告：部分登录信息未能恢复，暂存于：$stage" >&2
-        rc=1
-    fi
-    return "$rc"
-}
-
-delete_shared_workspaces() {
-    local p q rel child d
-    local -a shares=()
-    local -a keep_entries=()
-    local IFS=':'
-    for p in ${TRIM_DATA_SHARE_PATHS:-}; do
-        [ -n "$p" ] || continue
-        p="${p%/}"
-        case "$p" in
-            */"${APP_NAME}")
-                if [ -d "$p" ]; then
-                    shares+=("$p")
-                    # 仅声明 codebuddy 根共享目录时，默认工作区 workspace 也按嵌套共享目录保留目录本身。
-                    [ -d "$p/workspace" ] && shares+=("$p/workspace")
-                fi
-                ;;
-            */"${APP_NAME}"/workspace)
-                [ -d "$p" ] && shares+=("$p")
-                ;;
-        esac
-    done
-    [ "${#shares[@]}" -gt 0 ] || return 0
-
-    for d in "${shares[@]}"; do
-        keep_entries=()
-        for q in "${shares[@]}"; do
-            [ "$q" = "$d" ] && continue
-            case "$q" in
-                "$d"/*)
-                    rel="${q#"$d"/}"
-                    child="${rel%%/*}"
-                    keep_entries+=("${d}/${child}")
-                    ;;
-            esac
-        done
-        if [ "${#keep_entries[@]}" -eq 0 ]; then
-            if delete_contents "$d"; then
-                echo "已删除共享工作区内容：$d"
-            else
-                echo "未能删除共享工作区内容：$d" >&2
-                return 1
-            fi
-        else
-            if delete_contents_except "$d" "${keep_entries[@]}"; then
-                echo "已删除共享工作区内容：$d（保留嵌套共享目录）"
-            else
-                echo "未能删除共享工作区内容：$d" >&2
-                return 1
-            fi
-        fi
-    done
-    return 0
-}
 
 case "${wizard_data_action:-keep}" in
-    delete)
-        rc=0
-        for d in "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}"; do
-            [ -n "$d" ] || continue
-            [ -d "$d" ] || continue
-            if delete_app_dir "$d"; then
-                echo "已删除应用数据：$d"
-            else
-                echo "未能完全删除应用数据：$d" >&2
-                rc=1
-            fi
-        done
-        delete_shared_workspaces || rc=1
-        if [ "$rc" -ne 0 ]; then
-            echo "警告：部分应用数据未能删除，请检查目录权限。" >&2
-            [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "部分应用数据未能删除，请检查应用数据目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
-        fi
-        ;;
-    delete_keep_login)
-        rc=0
-        for d in "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}"; do
-            [ -n "$d" ] || continue
-            [ -d "$d" ] || continue
-            if delete_app_dir_keep_login "$d"; then
-                echo "已删除应用数据（保留登录信息）：$d"
-            else
-                echo "未能完全删除应用数据或恢复登录信息：$d" >&2
-                rc=1
-            fi
-        done
-        delete_shared_workspaces || rc=1
-        if [ "$rc" -ne 0 ]; then
-            echo "警告：部分应用数据未能删除或登录信息未能恢复，请检查目录权限。" >&2
-            [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "部分应用数据未能删除或登录信息未能恢复，请检查应用数据目录权限。" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
-        else
-            echo "已删除应用数据，仅保留登录信息，重装后无需重新登录。"
-        fi
-        ;;
-    *)
-        echo "保留应用数据，重装后可恢复。"
-        ;;
+    delete|delete_keep_login) ;;
+    *) echo "保留全部新旧应用数据；共享目录和外部目录不变。"; exit 0 ;;
 esac
-exit 0
+cb_resolve_paths && cb_prepare_code || { echo "应用代码不可信，未删除数据。" >&2; exit 1; }
+bash "${DIR}/main" stop || { echo "无法确认 supervisor 已停止，未删除数据。" >&2; exit 1; }
+# Directory descriptors anchor every operation; user home paths are never copied through the filesystem.
+env -i PATH=/usr/bin:/bin CB_PACKAGE_GROUP_GID="${CB_PKG_GID:-}" "$NODE_BIN" - "${wizard_data_action}" "$APP_NAME" "${TRIM_PKGVAR:-}" "${TRIM_PKGHOME:-}" <<'NODE'
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const [action, app, ...roots] = process.argv.slice(2);
+const flags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
+const login = [
+  '.local/share/CodeBuddyExtension/Data/Public/auth',
+  '.codebuddy/auth', '.codebuddy/auth.json', '.codebuddy/.credentials.json', '.codebuddy/credentials.json',
+];
+const packageGid = (() => {
+  const raw = process.env.CB_PACKAGE_GROUP_GID || '';
+  if (!/^[1-9][0-9]*$/.test(raw)) return null;
+  const gid = Number(raw);
+  return Number.isSafeInteger(gid) && gid < 4294967295 ? gid : null;
+})();
+let failed = false;
+function secureParents(dir) {
+  for (;;) {
+    const st = fs.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()
+        || (st.uid !== 0 && st.uid !== process.getuid())
+        || (st.mode & 0o002) !== 0
+        || ((st.mode & 0o020) !== 0 && st.gid !== 0 && st.gid !== packageGid)) {
+      throw new Error(`不可信父目录：${dir}`);
+    }
+    if (dir === '/') return;
+    dir = path.dirname(dir);
+  }
+}
+function preserved(rel) {
+  if (/^users\/[1-9][0-9]*\/identity\.json$/.test(rel)) return true;
+  const prefixes = ['', 'home/'];
+  const match = /^users\/([1-9][0-9]*)\/home\//.exec(rel);
+  if (match) prefixes.push(`users/${match[1]}/home/`);
+  return prefixes.some(prefix => login.some(item => rel === prefix + item || rel.startsWith(prefix + item + '/')));
+}
+function clean(fd, rel = '') {
+  const base = `/proc/self/fd/${fd}`;
+  const device = fs.fstatSync(fd).dev;
+  for (const name of fs.readdirSync(base)) {
+    const child = `${base}/${name}`;
+    const childRel = rel ? `${rel}/${name}` : name;
+    const st = fs.lstatSync(child);
+    if (st.dev !== device) throw new Error(`拒绝跨文件系统清理：${childRel}`);
+    if (action === 'delete_keep_login' && /^users\/[1-9][0-9]*\/identity\.json$/.test(childRel)
+        && (!st.isFile() || st.uid !== process.getuid() || (st.mode & 0o077) || st.nlink !== 1)) throw new Error(`不可信账号绑定：${childRel}`);
+    if (st.isSymbolicLink()) {
+      // Reject credential links rather than retaining a link to external data.
+      if (action === 'delete_keep_login' && preserved(childRel)) throw new Error(`登录路径含符号链接：${childRel}`);
+      fs.unlinkSync(child);
+    } else if (st.isDirectory()) {
+      const next = fs.openSync(child, flags);
+      try { clean(next, childRel); } finally { fs.closeSync(next); }
+      try { fs.rmdirSync(child); } catch (err) { if (err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST') throw err; }
+    } else if (action !== 'delete_keep_login' || !preserved(childRel)) {
+      fs.unlinkSync(child);
+    }
+  }
+}
+for (const input of new Set(roots.filter(Boolean))) {
+  try {
+    // fnOS may expose its managed data root through a platform-owned symlink.
+    const absolute = path.resolve(input);
+    secureParents(path.dirname(absolute));
+    const rootLink = fs.lstatSync(absolute);
+    if (rootLink.isSymbolicLink() && rootLink.uid !== 0 && rootLink.uid !== process.getuid()) throw new Error(`不可信数据链接：${input}`);
+    const root = fs.realpathSync(absolute);
+    if (root === '/' || path.basename(root) !== app) throw new Error(`跳过非本应用目录：${input}`);
+    secureParents(path.dirname(root));
+    const fd = fs.openSync(root, flags);
+    try { clean(fd); } finally { fs.closeSync(fd); }
+    console.log(`已处理应用数据：${root}`);
+  } catch (err) {
+    if (err.code === 'ENOENT') continue;
+    failed = true;
+    console.error(err.message);
+  }
+}
+console.log('共享资源、用户选择的外部目录及其 ACL 均未修改；保留凭据不保证上游登录仍有效。');
+process.exitCode = failed ? 1 : 0;
+NODE

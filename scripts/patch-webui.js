@@ -3,7 +3,7 @@
 // - Web UI 界面语言默认值从"跟随浏览器"改为中文；
 // - 浏览器预览探测使用桌面 Chrome UA；
 // - daemon 汇总 worker 指标时复用同一网关密码，修复监控页 worker 卡片 "HTTP 401"。
-// 用户手动切换语言后，选择仍保存在浏览器 localStorage（codebuddy-locale）并优先生效。
+// 用户手动切换语言后，由身份 bootstrap 隔离非敏感偏好缓存。
 // 上游代码变化导致匹配不到时直接失败，避免悄悄丢失补丁。
 //
 // 用法：node scripts/patch-webui.js <codebuddy-code 包目录>
@@ -14,6 +14,7 @@ const pkgDir = process.argv[2];
 if (!pkgDir) { console.error('usage: node scripts/patch-webui.js <package dir>'); process.exit(2); }
 
 const assets = path.join(pkgDir, 'dist', 'web-ui', 'assets');
+if (!process.argv.includes('--identity-only')) {
 const files = fs.readdirSync(assets).filter((f) => /^use-i18n-.*\.js$/.test(f));
 if (files.length !== 1) { console.error(`期望恰好 1 个 use-i18n-*.js，实际 ${files.length}`); process.exit(1); }
 
@@ -74,3 +75,31 @@ for (const name of ['codebuddy-headless.js', 'codebuddy-lite-wb.mjs', 'codebuddy
   fs.writeFileSync(filePath, patched);
   console.log(`patched ${name}: worker metrics auth falls back to gateway password`);
 }
+
+}
+
+const webUI = path.join(pkgDir, 'dist', 'web-ui');
+const htmlFile = path.join(webUI, 'index.html');
+const html = fs.readFileSync(htmlFile, 'utf8');
+const moduleScript = /<script\b(?=[^>]*\btype=["']module["'])(?=[^>]*\bsrc=["']([^"']+)["'])[^>]*>\s*<\/script>/g;
+const entries = [...html.matchAll(moduleScript)];
+if (entries.length !== 1 || !/^\/assets\/[A-Za-z0-9_.-]+\.js$/.test(entries[0][1])) {
+  throw new Error('Identity gate requires exactly one known upstream module entry');
+}
+// The sole IDB consumer is MCP UI resource contents (text/blob), which has an existing memory fallback.
+let databaseConsumers = 0;
+for (const name of fs.readdirSync(assets).filter(name => name.endsWith('.js'))) {
+  const bundle = fs.readFileSync(path.join(assets, name), 'utf8');
+  const operations = [...bundle.matchAll(/\bindexedDB\s*(?:\.\s*(?:open|deleteDatabase)|\[)/g)];
+  if (!operations.length) continue;
+  if (!/^index-.*\.js$/.test(name) || operations.length !== 1 || !bundle.includes('`mcp-ui-cache`')
+      || !bundle.includes('[McpUi] IndexedDB unavailable, using memory cache only:')) {
+    throw new Error(`${name}: new IndexedDB usage requires isolation review`);
+  }
+  databaseConsumers++;
+}
+if (databaseConsumers !== 1) throw new Error('Expected exactly one audited MCP UI IndexedDB consumer');
+const gated = html.replace(moduleScript, `<script src="/__fnos/user-bootstrap.js" data-entry="${entries[0][1]}"></script>`)
+  .replace(/<link\b(?=[^>]*\brel=["']modulepreload["'])[^>]*>/g, '');
+fs.writeFileSync(htmlFile, gated);
+console.log('patched index.html: identity bootstrap gates all upstream modules; audited IndexedDB usage');

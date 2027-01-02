@@ -1,5 +1,5 @@
 'use strict';
-// 修复 Windows 版 fnpack 产出的 fpk：它会把所有文件写成 0666，导致 cmd/* 与 node 在设备上不可执行。
+// 修复 Windows 版 fnpack 产出的 fpk：它会把所有文件写成 0666，导致 cmd/* 与可执行文件在设备上不可执行。
 // 重写 tar 头里的权限位，重新压缩 app.tgz，并同步 manifest 里的 checksum（= app.tgz 的 MD5）。
 // 仅用于本地无签名调试包；签名包必须在 Linux CI 里构建，不能事后改动。
 //

@@ -5,8 +5,8 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "${DIR}/_lib.sh"
 cb_resolve_paths
 
-if cb_running && [ -x "${NODE_BIN}" ] && [ -f "${CTL_JS}" ]; then
-    n="$("${NODE_BIN}" "${CTL_JS}" "${SOCK}" jobs 2>/dev/null || echo "?")"
+if cb_prepare_code && cb_prepare_data && cb_running; then
+    n="$(env -i PATH=/usr/bin:/bin "${NODE_BIN}" "${CTL_JS}" "${CONTROL_SOCK}" jobs 2>/dev/null || echo "?")"
     cb_log "upgrade_init: 升级前运行中的后台任务数=${n}（升级将重启服务，历史会话会保留）"
 fi
 exit 0

@@ -1,24 +1,33 @@
 # 排错
 
-日志：应用数据目录下的 `codebuddy-fnos.log`（SSH 登录后在 `/var/apps/codebuddy/var/`）；崩溃循环后会生成 `crash.log`。
+包账号 `codebuddy` 的 supervisor 日志在应用数据目录 `runtime/supervisor.log`，PID 在 `runtime/supervisor.pid`；每个 NAS UID 的实例日志在 `users/<uid>/logs`。旧 `codebuddy-fnos.log` 原位保留，不再追加。
 
 | 现象 | 排查 |
 |---|---|
-| 应用启动失败 | 看 `codebuddy-fnos.log` 最后几十行；应用中心里的报错来自生命周期脚本写入的信息 |
-| 桌面图标打开空白 | 先用 `type: url`（新标签页）验证是否是 iframe 被拦；检查浏览器控制台 |
-| 提示"仅管理员可用" | 入口仅管理员可见，请用管理员账号 |
-| 静态资源或接口返回 403 | 看 `codebuddy-fnos.log` 里的 `deny 403`：`non-admin` 表示未经管理员登录态（网关未带 `X-Trim-Isadmin: true`）；`origin` 表示 Host/Origin 同源校验失败。fnOS 网关转发时会去掉 Host 端口，代理已兼容网关 Host 不带端口的情况；经 FN Connect（`xxx.fnos.net`）或飞牛 App（页面 Origin 形如 `https://<fnid>.app.5ddd.com:<端口>`）访问时，网关会把 Host 改为 `localhost` 或局域网 IP，代理按浏览器不可伪造的 `Sec-Fetch-Site` 判断：`same-origin` 放行，`cross-site`/`same-site` 拒绝；也可用 `CB_ALLOWED_ORIGINS` 配置额外可信 Origin。升级应用后生效 |
-| 工作区工具点"终端"报 WebSocket 403 / 连不上 | 终端走 `wss://<域名>/app/codebuddy/api/v1/pty/<id>/ws`。Chrome 的 WebSocket 握手可能不发送 `Sec-Fetch-Site`，经 FN Connect/飞牛 App 时 Host 又会是 `localhost` 或局域网 IP，因此代理在 WS 升级且 Host 不一致时额外按 `Origin` 放行：仅允许 `https://*.fnos.net`、`https://*.5ddd.com` 或 `CB_ALLOWED_ORIGINS`（逗号分隔的完整 Origin）配置的来源；非 WS 请求、跨站 Origin、`http://` 来源仍拒绝。同时代理会把升级路径的 `/app/codebuddy` 前缀去掉再转发给 CodeBuddy（其 PTY WS 路由不识别 `--base-path`）。日志里 `deny 403 upgrade reason=...` 可看具体拒绝原因。升级应用后生效 |
-| 提示"正在重启" | codebuddy 子进程崩溃重启中，稍后刷新；反复出现看日志 |
-| npm / `npx` 安装依赖很慢或超时 | 在"应用设置"中切换 npm 镜像源（默认腾讯云）；设置写入应用数据目录的 `home/.npmrc` 并注入 `npm_config_registry`，修改后重启服务生效 |
-| 关闭网页后任务停了 | 权限模式为 `default` 或 `acceptEdits` 时，需要批准的操作会等待处理；可用 Agent View 派发后台任务，或改用 `auto`（会为工具调用触发模型安全评估，额外消耗大量 token，慎用） |
-| 长时间不操作后页面断线 | 网关空闲超时所致；刷新页面，会回放历史并继续尾随 |
-| Agent 里报 `/bin/sh: ... node: not found` | 原因通常有两层：① WorkBuddy Code CLI 沙箱（auto 模式默认开启）把 `PATH` 固定为 `/usr/bin:/bin:/usr/sbin:/sbin`，看不到应用内置 node；② WorkBuddy Code CLI shell 快照/登录 rc 会重置 `PATH`。代理已默认在 `--settings` 中设 `sandbox.enabled=false`，并在子进程中注入 `CODEBUDDY_NODE_BIN`、`PATH` 及 `CODEBUDDY_SHELL_PREPEND_PATH`（指向内置 node 目录与私有 shim；快照加载后再前置到 shell PATH）。重新打包安装即可。需保留沙箱可设 `CB_SANDBOX=1`（此时需自行让 `node` 出现在沙箱 PATH 中） |
+| 应用启动失败 | 先看应用中心报错和 `runtime/supervisor.log`。Node 固定为依赖应用 `nodejs_v24` 的 `/var/apps/nodejs_v24/target/bin/node`，不自动退回其它应用或内置 Node；确认 `nodejs_v24` 已安装并启用 |
+| 提示应用代码或父链不可信 | 检查实际 target、依赖 `nodejs_v24` 的 Node 可执行文件和所有应用执行代码是否被普通用户可写，目标树不能含符号链接/硬链接；应用 target 与 `nodejs_v24` target 平台链接本身可以解析到真实安装目录。必须停止旧写入者，从可信新 FPK 离线重新部署，脚本不自动修复 |
+| 提示数据/runtime/日志不安全 | DATA_DIR 的实际父链不能被普通用户写入；`users` 父目录为包账号 0711、`runtime` 为包账号 0700，且必须属于当前包账号。旧日志链接、非包账号 runtime 或 PID 文件会被拒绝；不要递归 chown 旧数据给 NAS 用户 |
+| 进程清理失败 | 应用以 `run-as: package` 运行，无 root/cgroup 权限；实例停止通过受管进程组清理，不依赖全局 `pkill`。检查是否有实例进程脱离进程组或启动失败 |
+| 提示身份无效或 403 | 确认 fnOS 网关提供可信 UID/管理员身份，UID 对应可用 NAS 系统账号，非 root/包账号。检查同源校验与浏览器控制台，不要手工伪造管理员或 UID 头 |
+| 看不到旧登录/历史 | 新实例按 NAS UID 独立登录；旧共享 HOME/会话原位保留但不分配给任意用户。由管理员检查后明确迁移，不把旧数据全量 chown 给首次打开页面的用户 |
+| 默认目录或 skills 不同 | 默认目录为 `users/<uid>/workspace`，全局登录/设置/skills 随 `users/<uid>/home`；项目 skills 随所选项目。外部目录实际访问权限取决于包账号 `codebuddy` 的系统权限和 ACL，不是额外授权，也不等同于发起请求的 NAS 用户权限 |
+| npm/npx 不可用或超时 | 通过安装/应用设置选择镜像。包账号只保存 `wizard.env`，实例注入 registry；不再写旧 HOME 的 `.npmrc`。npm/npx 由依赖应用 `nodejs_v24` 提供，需文件及父链不可被普通用户写入；确认依赖已安装并启用 |
+| 关闭网页后任务等待 | `default`/`acceptEdits` 需要批准的操作会等待；可用后台任务。`auto` 有额外模型评估开销，`bypassPermissions` 高危 |
+| 多人使用资源增长 | 每个 UID 有独立 CLI、端口和实例状态；规划 NAS 内存/进程和模型额度，不保证多用户资源成本等同单实例 |
+| 停止超时或 PID 身份不符 | main 仅停止严格验证的本应用包账号 supervisor；超时保留 PID/socket 并报告失败，不误杀其它 CLI。检查日志和受管实例进程组后由管理员处理 |
+| 卸载后共享目录仍存在 | 这是预期行为：默认保留全部新旧数据；删除选项只处理平台应用数据目录，旧共享资源、外部目录和 ACL 不变。仅保留凭据不保证上游登录仍有效 |
+| 桌面空白/长连接断开 | 检查浏览器控制台、网关空闲超时与 iframe 登录；刷新页面可能恢复历史和尾随，具体行为仍需实机验证 |
 
-## 手工检查（SSH）
+## 手工检查（SSH，管理员或应用包账号 `codebuddy`）
 
 ```bash
-ls -l /var/apps/codebuddy/target/app.sock          # 应是 socket
-/var/apps/codebuddy/target/node/bin/node /var/apps/codebuddy/target/gateway/ctl.js /var/apps/codebuddy/target/app.sock health; echo $?
+ls -l /var/apps/codebuddy/target/app.sock
+/var/apps/nodejs_v24/target/bin/node /var/apps/codebuddy/target/gateway/ctl.js /var/apps/codebuddy/target/app.sock health
+/var/apps/nodejs_v24/target/bin/node /var/apps/codebuddy/target/gateway/ctl.js /var/apps/codebuddy/var/control.sock health
+/var/apps/nodejs_v24/target/bin/node /var/apps/codebuddy/target/gateway/ctl.js /var/apps/codebuddy/var/control.sock jobs
 /var/apps/codebuddy/cmd/main status
 ```
+
+`app.sock` 的 health 只查询无身份健康接口；health/jobs/stop 管理协议为仅包账号可访问的 Unix socket 上的 newline JSON `{ "op": "health" | "jobs" | "stop" }`。不要把 control.sock 改成其他用户可写，也不要给 jobs 注入伪造管理员 HTTP 头。
+
+本次架构尚未在 fnOS 实机验证。部署前需要确认：网关可信身份头不可被客户端覆盖、package 运行账号映射、系统 ACL、平台 target/data 符号链接、受管进程组完整停止、多个独立账号的登录/skills/目录行为、升级旧数据原位保留，以及网关长连接和 iframe 登录。

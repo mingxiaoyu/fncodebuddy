@@ -6,7 +6,7 @@
 .DESCRIPTION
     与 scripts/build.sh 的 x86 流程一致，但不依赖 Git Bash / WSL：
     - 首次运行把 Windows 版 fnpack 下载到 build/fnpack.exe，并校验 SHA256；
-    - 使用 npm 只安装 linux-x64 的原生依赖，内置 linux-x64 Node；
+    - 使用 npm 只安装 linux-x64 的原生依赖，运行时依赖 fnOS 应用中心 Node.js v24；
     - Windows 版 fnpack 会丢失可执行位，因此只产出无签名调试包，
       打包后调用 scripts/fix-fpk-modes.js 修复权限位并校验产物。
 
@@ -26,8 +26,6 @@ param(
     # 本地小版本号（可选，非负整数）；不传时读取 REVISION 文件，显式传空字符串表示不带本地小版本。
     [AllowEmptyString()]
     [string]$Revision = '',
-
-    [string]$NodeVersion = '',
 
     [string]$FnpPackVersion = '1.3.4',
 
@@ -114,7 +112,6 @@ if ($env:FNPACK_KEY -or $env:FNPACK_CERT) {
 # fnOS 的 x86 平台对应 x64 架构。
 $Platform = 'x86'
 $NpmCpu = 'x64'
-$NodeArch = 'x64'
 
 if (-not $UpstreamVersion) {
     $UpstreamVersion = (Read-Utf8 (Join-Path $Root 'VERSION')).Trim()
@@ -131,21 +128,14 @@ if (-not $PSBoundParameters.ContainsKey('Revision')) {
 if ($Revision -and $Revision -notmatch '^[0-9]+$') {
     Fail "非法本地小版本号 '$Revision'（应为非负整数）"
 }
-if (-not $NodeVersion) {
-    $NodeVersion = if ($env:NODE_VERSION) { $env:NODE_VERSION } else { '22.22.3' }
-}
-if ($NodeVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
-    Fail "非法 Node 版本 '$NodeVersion'"
-}
 $Version = if ($Revision) { "$UpstreamVersion-$Revision" } else { $UpstreamVersion }
 
 $BuildDir = Join-Path $Root 'build'
 $Stage = Join-Path $BuildDir "stage-$Platform"
-$Cache = Join-Path $BuildDir 'cache'
 $Dist = Join-Path $Root 'dist'
 
 $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $nodeCmd) { Fail '需要 node 22（PATH 中找不到 node）' }
+if (-not $nodeCmd) { Fail '需要 Node.js（PATH 中找不到 node）' }
 $NodeExe = $nodeCmd.Source
 
 $npmCmd = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -188,13 +178,11 @@ if ($FnpPackPath) {
     }
 }
 
-Write-Host "=== CodeBuddy 包版本 $Version（上游 $UpstreamVersion，$Platform / $NpmCpu，node $NodeVersion）==="
+Write-Host "=== CodeBuddy 包版本 $Version（上游 $UpstreamVersion，$Platform / $NpmCpu，运行时 nodejs_v24）==="
 
 # --- 1. 暂存静态文件 ---
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'app\node\bin') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'app\codebuddy') | Out-Null
-New-Item -ItemType Directory -Force -Path $Cache | Out-Null
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 
 foreach ($name in @('manifest', 'ICON.PNG', 'ICON_256.PNG', 'LICENSE', 'NOTICE')) {
@@ -268,35 +256,7 @@ Write-Host '-- 补丁：Web UI 默认中文'
 & $NodeExe (Join-Path $Root 'scripts\patch-webui.js') $CbDir
 if ($LASTEXITCODE -ne 0) { Fail 'Web UI 默认中文补丁失败' }
 
-# --- 4. 内置 Node（只取 bin/node）---
-$NodeTar = "node-v$NodeVersion-linux-$NodeArch.tar.xz"
-$NodeTarPath = Join-Path $Cache $NodeTar
-if (-not (Test-Path -LiteralPath $NodeTarPath -PathType Leaf)) {
-    $nodeUrl = "https://nodejs.org/dist/v$NodeVersion/$NodeTar"
-    Write-Host "下载 Node.js $NodeVersion：$nodeUrl"
-    Save-Url $nodeUrl $NodeTarPath
-}
-$ShasumsPath = Join-Path $Cache "SHASUMS256-node-v$NodeVersion.txt"
-Save-Url "https://nodejs.org/dist/v$NodeVersion/SHASUMS256.txt" $ShasumsPath
-
-$sumLine = Get-Content -LiteralPath $ShasumsPath |
-    Where-Object { $_ -match "\s$([regex]::Escape($NodeTar))$" } |
-    Select-Object -First 1
-if (-not $sumLine) { Fail "SHASUMS256 中找不到 $NodeTar" }
-$expectedNodeHash = ($sumLine -split '\s+')[0].ToLowerInvariant()
-$actualNodeHash = Get-Sha256 $NodeTarPath
-if ($actualNodeHash -ne $expectedNodeHash) {
-    Remove-Item -LiteralPath $NodeTarPath -Force
-    Fail "Node 校验和不匹配：期望 $expectedNodeHash，实际 $actualNodeHash"
-}
-Write-Host 'Node SHA256 校验通过'
-
-$NodeDir = "node-v$NodeVersion-linux-$NodeArch"
-& $TarExe -xJf $NodeTarPath -C $Cache "$NodeDir/bin/node"
-if ($LASTEXITCODE -ne 0) { Fail '解压 Node 失败' }
-$NodeBin = Join-Path $Cache "$NodeDir\bin\node"
-Assert (Test-Path -LiteralPath $NodeBin -PathType Leaf) '解压后缺少 bin/node'
-Copy-Item -LiteralPath $NodeBin -Destination (Join-Path $Stage 'app\node\bin\node') -Force
+# --- 4. 运行时使用飞牛应用中心 nodejs_v24（manifest install_dep_apps 声明），不内置 Node ---
 
 # --- 5. 清理符号链接（fpk 里不应有）---
 Remove-ReparsePoints $Stage
@@ -350,8 +310,8 @@ try {
     & $TarExe -xf (Join-Path $VerifyDir 'app.tgz') -C $AppDir
     if ($LASTEXITCODE -ne 0) { Fail '解包 app.tgz 失败' }
 
+    Assert (-not (Test-Path -LiteralPath (Join-Path $AppDir 'node/bin/node'))) 'app.tgz 不应内置 Node'
     foreach ($f in @(
-            'node/bin/node',
             'gateway/proxy.js',
             'gateway/ctl.js',
             'ui/config',
@@ -362,7 +322,7 @@ try {
     }
 
     $appModes = Get-TarModes (Join-Path $VerifyDir 'app.tgz')
-    foreach ($f in @('node/bin/node', 'gateway/proxy.js', 'gateway/ctl.js', 'codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy')) {
+    foreach ($f in @('gateway/proxy.js', 'gateway/ctl.js', 'codebuddy/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy')) {
         Assert ($appModes.ContainsKey($f) -and $appModes[$f] -match '^-..x') "app/$f 无可执行位（实际 $($appModes[$f])）"
     }
 
@@ -385,7 +345,6 @@ try {
     }
 
     $elfFiles = @(
-        (Join-Path $AppDir 'node\bin\node'),
         (Join-Path $AppDir "codebuddy\node_modules\@lydell\node-pty-linux-$NpmCpu\prebuilds\linux-$NpmCpu\pty.node"),
         (Join-Path $AppDir "codebuddy\node_modules\@tencent-ai\codebuddy-code\vendor\ripgrep\$NpmCpu-linux\rg"),
         (Join-Path $AppDir "codebuddy\node_modules\@tencent-ai\sandbox-cli-linux-$NpmCpu\bin\sandbox-cli")
@@ -411,6 +370,7 @@ try {
     Assert ($manifest -match '(?m)^[ \t]*platform[ \t]*=[ \t]*x86[ \t]*\r?$') 'manifest platform 不是 x86'
     Assert ($manifest -match "(?m)^[ \t]*version[ \t]*=[ \t]*$([regex]::Escape($Version))[ \t]*\r?$") "manifest version 与期望 $Version 不一致"
     Assert ($manifest -match '(?m)^[ \t]*appname[ \t]*=[ \t]*codebuddy[ \t]*\r?$') 'manifest appname 不正确'
+    Assert ($manifest -match '(?m)^[ \t]*install_dep_apps[ \t]*=[ \t]*nodejs_v24[ \t]*\r?$') 'manifest 未声明 install_dep_apps=nodejs_v24'
 } finally {
     if (Test-Path -LiteralPath $VerifyDir) { Remove-Item -LiteralPath $VerifyDir -Recurse -Force }
 }

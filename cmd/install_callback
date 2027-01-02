@@ -7,10 +7,16 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 . "${DIR}/_lib.sh"
 cb_resolve_paths
 
-mkdir -p "${DATA_DIR}" "${DATA_DIR}/home" 2>/dev/null
-chmod 700 "${DATA_DIR}/home" 2>/dev/null || true
-cb_load_settings
-cb_log "install_callback (APP_DIR=${APP_DIR}, DATA_DIR=${DATA_DIR})"
+report_error() {
+    printf '%s\n' "$*" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$*" >> "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    fi
+}
 
-"${DIR}/main" start || cb_log "install_callback: start failed, see log"
+cb_prepare_data || { report_error "应用数据目录权限检查失败：请确认数据目录归属包用户，且父链与已有数据不可被其他用户写入。"; exit 1; }
+cb_load_settings || { report_error "无法安全保存向导设置：数据目录不可写或存在属主异常的旧配置。"; exit 1; }
+cb_log "install_callback (APP_DIR=${APP_DIR}, DATA_DIR=${DATA_DIR})" || { report_error "无法写入应用运行日志：$LOG"; exit 1; }
+
+"${DIR}/main" start || { cb_log "install_callback: start failed, see log"; report_error "应用启动失败，请查看 ${LOG}"; exit 1; }
 exit 0
