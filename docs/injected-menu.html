@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>注入式悬浮菜单原型：文件授权 / 彻底退出</title>
+<style>
+  :root { --blue:#2563eb; --danger:#b42318; --line:#e5e7eb; --muted:#6b7280; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; overflow: hidden; background: #f6f7f9; color: #111;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  [hidden] { display: none !important; }
+
+  /* ===== 模拟宿主页面（真实实现里不需要） ===== */
+  .host { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .host-bar { flex: none; height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 16px;
+    background: #fff; border-bottom: 1px solid var(--line); font-size: 13px; color: #374151; }
+  .host-bar .avatar { width: 22px; height: 22px; border-radius: 50%; background: #dbeafe; }
+  .host-chat { flex: 1; overflow: auto; padding: 24px 16px 12px; }
+  .host-chat .inner { width: 100%; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 78%; padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.6; }
+  .msg.left { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
+  .msg.right { align-self: flex-end; background: #e8f0ff; color: #123; }
+  .host-composer { flex: none; width: 100%; max-width: 760px; margin: 0 auto 18px; padding: 0 16px; }
+  .composer { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 12px 12px 8px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .04); }
+  .composer-input { padding: 2px 4px 10px; font-size: 13px; color: var(--muted); }
+  .composer-tools { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+  .tool { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;
+    border-radius: 8px; color: #6b7280; }
+  .tool.active { background: #f3f4f6; color: #111; }
+  .tool svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.6;
+    stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ===== 注入层：悬浮球 + 菜单 ===== */
+  .fab-wrap { position: fixed; left: 0; top: 0; width: 44px; height: 44px; z-index: 2147483643;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .fab { width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--blue); color: #fff;
+    display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 20px rgba(0, 0, 0, .28);
+    cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent; }
+  .fab:active { cursor: grabbing; }
+  .fab:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+  .fab svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
+  .menu { position: absolute; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 6px;
+    min-width: 116px; padding: 6px; background: #fff; border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .18); }
+  .fab-wrap[data-side="right"] .menu { right: calc(100% + 8px); }
+  .fab-wrap[data-side="left"] .menu { left: calc(100% + 8px); }
+  .menu.top { top: 0; transform: none; }
+  .menu.bottom { top: auto; bottom: 0; transform: none; }
+  .menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border: 0;
+    border-radius: 8px; background: transparent; font-family: inherit; font-size: 13px; font-weight: 500;
+    text-align: left; white-space: nowrap; cursor: pointer; }
+  .menu button svg { flex: none; width: 15px; height: 15px; stroke: currentColor; fill: none;
+    stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .mi-auth { color: #1d4ed8; }
+  .mi-auth:hover, .mi-auth:focus-visible { background: #eff6ff; outline: none; }
+  .mi-exit { color: var(--danger); }
+  .mi-exit:hover, .mi-exit:focus-visible { background: #fef3f2; outline: none; }
+
+  /* ===== 弹窗（文件授权 / 彻底退出确认） ===== */
+  .overlay { position: fixed; inset: 0; z-index: 2147483645; display: none; align-items: center; justify-content: center;
+    padding: 16px; background: rgba(0, 0, 0, .45);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
+  .overlay.open { display: flex; }
+  .card { width: 100%; max-height: 90vh; overflow: auto; padding: 20px; background: #fff; border-radius: 16px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+  .card.narrow { max-width: 360px; }
+  .card.wide { max-width: 400px; }
+  .card h2 { margin: 0 0 8px; font-size: 17px; font-weight: 600; color: #111; }
+  .card .hint { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: #555; }
+  .auth-list { display: flex; flex-direction: column; gap: 8px; max-height: 176px; overflow: auto; margin-bottom: 12px; }
+  .auth-row { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid var(--line);
+    border-radius: 10px; background: #fafafa; }
+  .auth-path { flex: 1; min-width: 0; font-size: 12px; color: #111; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .badge { flex: none; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #3730a3; font-size: 11px; }
+  .link-btn { flex: none; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--danger);
+    font-family: inherit; font-size: 12px; cursor: pointer; }
+  .link-btn:hover { background: #fef3f2; }
+  .auth-add { display: flex; gap: 8px; }
+  .auth-add input { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid #ddd; border-radius: 10px;
+    font-family: inherit; font-size: 13px; color: #111; outline: none; }
+  .auth-add input:focus { border-color: var(--blue); }
+  .auth-add button { flex: none; padding: 0 14px; border: 1px solid #ddd; border-radius: 10px; background: #fff;
+    color: #333; font-family: inherit; font-size: 13px; cursor: pointer; }
+  .auth-add button:disabled { opacity: .55; cursor: not-allowed; }
+  .field-error { min-height: 18px; margin: 6px 0 10px; font-size: 12px; line-height: 1.4; color: var(--danger); }
+  .field-error.center { margin: 10px 0 0; text-align: center; font-size: 13px; }
+  .actions { display: flex; gap: 10px; }
+  .btn { flex: 1; padding: 11px 14px; border-radius: 10px; font-family: inherit; font-size: 14px; cursor: pointer; }
+  .btn-neutral { flex: 0 0 92px; border: 1px solid #ddd; background: #fff; color: #333; }
+  .btn-primary { border: 0; background: var(--blue); color: #fff; font-weight: 600; }
+  .btn-danger { border: 0; background: var(--danger); color: #fff; font-weight: 600; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+
+  /* ===== 已停止占位页 ===== */
+  .closed-view { position: fixed; inset: 0; z-index: 2147483644; display: none; align-items: center; justify-content: center;
+    padding: 24px; background: #f5f5f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
+  .closed-view.open { display: flex; }
+  .closed-card { width: 100%; max-width: 360px; padding: 24px 20px; background: #fff; border-radius: 16px;
+    text-align: center; box-shadow: 0 12px 40px rgba(0, 0, 0, .14); }
+  .closed-card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; color: #111; }
+  .closed-card p { margin: 0 0 16px; font-size: 13px; line-height: 1.6; color: #555; }
+  .closed-card .btn { flex: none; padding: 11px 18px; font-weight: 500; }
+
+  /* ===== 轻提示 ===== */
+  .toast { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); z-index: 2147483646;
+    padding: 9px 16px; border-radius: 999px; background: rgba(17, 24, 39, .88); color: #fff; font-size: 13px;
+    opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(8px);
+    transition: opacity .18s ease, transform .18s ease; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+
+<!-- ===== 模拟宿主页面（仅原型演示用） ===== -->
+<div class="host" aria-hidden="true">
+  <div class="host-bar"><div class="avatar"></div><span>WorkBuddy</span></div>
+  <div class="host-chat">
+    <div class="inner">
+      <div class="msg right">帮我看看这个目录里的文档</div>
+      <div class="msg left">好的，我先列出文件清单。</div>
+      <div class="msg right">能访问 /vol1/1000/docs 里的资料吗？</div>
+      <div class="msg left">该目录还没有授权，请先通过右下角的悬浮菜单添加授权。</div>
+    </div>
+  </div>
+  <div class="host-composer">
+    <div class="composer">
+      <div class="composer-input">输入消息，按 Enter 发送…</div>
+      <div class="composer-tools">
+        <div class="tool"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></div>
+        <div class="tool"><svg viewBox="0 0 20 20"><rect x="2.5" y="5" width="15" height="10" rx="2"/><path d="M6 9h1.2M9.4 9h1.2M12.8 9h1.2M6 13h8"/></svg></div>
+        <div class="tool"><svg viewBox="0 0 20 20"><path d="M4 8V4h4M16 12v4h-4M16 4l-5 5M4 16l5-5"/></svg></div>
+        <div class="tool"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 注入层 1：悬浮球 + 弹出菜单 =====
+     data-fncb-menu-trigger / data-fncb-menu / data-fncb-menu-item="auth|exit"
+     层级：2147483643 -->
+<div class="fab-wrap" id="fab-wrap" data-fncb-menu-root data-side="right">
+  <button class="fab" id="fab" type="button" data-fncb-menu-trigger aria-haspopup="menu"
+          aria-expanded="false" aria-label="打开 WorkBuddy 菜单" title="WorkBuddy 菜单">
+    <svg viewBox="0 0 18 18"><path d="M4 6h10M4 9h10M4 12h10"/></svg>
+  </button>
+  <div class="menu" id="menu" role="menu" aria-label="WorkBuddy 菜单" data-fncb-menu hidden>
+    <button type="button" role="menuitem" class="mi-auth" data-fncb-menu-item="auth">
+      <svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1 1 0 0 1-1 1H3.5A1.5 1.5 0 0 1 2 11.5z"/></svg>
+      文件授权
+    </button>
+    <button type="button" role="menuitem" class="mi-exit" data-fncb-menu-item="exit">
+      <svg viewBox="0 0 16 16"><path d="M6 2.5H3.5A1 1 0 0 0 2.5 3.5v9a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.5 8H6"/></svg>
+      彻底退出
+    </button>
+  </div>
+</div>
+
+<!-- ===== 注入层 2：文件授权弹窗（层级 2147483645） ===== -->
+<div class="overlay" id="auth-dialog" data-fncb-auth-dialog role="dialog" aria-modal="true"
+     aria-labelledby="auth-title" aria-hidden="true">
+  <div class="card wide">
+    <h2 id="auth-title">文件授权</h2>
+    <p class="hint">允许 WorkBuddy 访问以下目录中的文件。移除目录只收回访问权限，不会删除文件。</p>
+    <div class="auth-list" id="auth-list"></div>
+    <div class="auth-add">
+      <input id="auth-input" type="text" inputmode="url" autocomplete="off" spellcheck="false"
+             placeholder="输入目录绝对路径，例如 /vol1/1000/docs" aria-label="目录绝对路径">
+      <button id="auth-add" type="button" data-fncb-auth-add>添加</button>
+    </div>
+    <div class="field-error" id="auth-error" role="alert"></div>
+    <div class="actions">
+      <button class="btn btn-neutral" id="auth-cancel" type="button" data-fncb-auth-cancel>取消</button>
+      <button class="btn btn-primary" id="auth-save" type="button" data-fncb-auth-save disabled>保存授权</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 注入层 3：彻底退出确认（层级 2147483645） ===== -->
+<div class="overlay" id="exit-dialog" data-fncb-exit-dialog role="dialog" aria-modal="true"
+     aria-labelledby="exit-title" aria-hidden="true">
+  <div class="card narrow">
+    <h2 id="exit-title">彻底退出 WorkBuddy</h2>
+    <p class="hint">将停止当前用户的后台实例，正在运行的任务会中断；历史会话与工作区文件会保留，下次打开时自动重新启动。</p>
+    <div class="actions">
+      <button class="btn btn-neutral" id="exit-cancel" type="button" data-fncb-exit-cancel>取消</button>
+      <button class="btn btn-danger" id="exit-confirm" type="button" data-fncb-exit-confirm>彻底退出并停止实例</button>
+    </div>
+    <div class="field-error center" id="exit-error" role="alert"></div>
+  </div>
+</div>
+
+<!-- ===== 注入层 4：已停止占位页（层级 2147483644） ===== -->
+<div class="closed-view" id="closed-view" data-fncb-closed-view aria-hidden="true">
+  <div class="closed-card">
+    <h2 id="closed-title">已停止当前用户的实例</h2>
+    <p id="closed-hint">下次打开 WorkBuddy 时会重新启动。</p>
+    <button class="btn btn-primary" id="closed-reopen" type="button" data-fncb-closed-reopen>重新打开</button>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= 1. 悬浮球：拖动、吸附、开合菜单 ================= */
+  var wrap = document.getElementById('fab-wrap');
+  var fab = document.getElementById('fab');
+  var menu = document.getElementById('menu');
+  var MARGIN = 8;
+  var DRAG_THRESHOLD = 6;
+  var px = 0, py = 0, menuOpen = false;
+
+  function viewport() { return { w: window.innerWidth, h: window.innerHeight }; }
+
+  function clampPos(x, y) {
+    var v = viewport();
+    var w = wrap.offsetWidth, h = wrap.offsetHeight;
+    return [
+      Math.min(Math.max(x, MARGIN), Math.max(MARGIN, v.w - w - MARGIN)),
+      Math.min(Math.max(y, MARGIN), Math.max(MARGIN, v.h - h - MARGIN))
+    ];
+  }
+
+  function place(x, y) {
+    var p = clampPos(x, y);
+    px = p[0]; py = p[1];
+    wrap.style.transform = 'translate3d(' + px + 'px,' + py + 'px,0)';
+    var v = viewport();
+    wrap.setAttribute('data-side', px + wrap.offsetWidth / 2 < v.w / 2 ? 'left' : 'right');
+    if (menuOpen) positionMenu();
+  }
+
+  function positionMenu() {
+    var v = viewport();
+    var mh = menu.offsetHeight;
+    var cy = py + wrap.offsetHeight / 2;
+    menu.classList.remove('top', 'bottom');
+    if (cy - mh / 2 < MARGIN + 4) menu.classList.add('top');
+    else if (cy + mh / 2 > v.h - MARGIN - 4) menu.classList.add('bottom');
+  }
+
+  function setMenu(open) {
+    menuOpen = open;
+    menu.hidden = !open;
+    fab.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) positionMenu();
+  }
+
+  var dragging = false, moved = false, pid = null, sx = 0, sy = 0, bx = 0, by = 0;
+
+  fab.addEventListener('pointerdown', function (e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    dragging = true; moved = false; pid = e.pointerId;
+    sx = e.clientX; sy = e.clientY; bx = px; by = py;
+    if (fab.setPointerCapture) fab.setPointerCapture(pid);
+    e.stopPropagation();
+  });
+
+  fab.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    var dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!moved && Math.sqrt(dx * dx + dy * dy) < DRAG_THRESHOLD) return;
+    if (!moved) setMenu(false);
+    moved = true;
+    place(bx + dx, by + dy);
+    e.preventDefault();
+  });
+
+  function endDrag() {
+    if (!dragging) return;
+    dragging = false;
+    if (fab.hasPointerCapture && fab.hasPointerCapture(pid)) fab.releasePointerCapture(pid);
+    if (moved) {
+      var v = viewport();
+      var edge = px + wrap.offsetWidth / 2 < v.w / 2 ? MARGIN : v.w - wrap.offsetWidth - MARGIN;
+      place(edge, py);
+    } else {
+      setMenu(!menuOpen);
+    }
+  }
+  fab.addEventListener('pointerup', endDrag);
+  fab.addEventListener('pointercancel', endDrag);
+  fab.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  window.addEventListener('resize', function () { place(px, py); });
+  window.addEventListener('orientationchange', function () { place(px, py); });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', function () { place(px, py); });
+  }
+
+  document.addEventListener('pointerdown', function (e) {
+    if (menuOpen && !wrap.contains(e.target)) setMenu(false);
+  }, true);
+
+  ['pointerdown', 'mousedown', 'touchstart'].forEach(function (type) {
+    wrap.addEventListener(type, function (e) { e.stopPropagation(); });
+  });
+
+  /* ================= 2. 菜单动作 ================= */
+  menu.addEventListener('click', function (e) {
+    var item = e.target.closest('[data-fncb-menu-item]');
+    if (!item) return;
+    var action = item.getAttribute('data-fncb-menu-item');
+    setMenu(false);
+    if (action === 'auth') openAuth();
+    else if (action === 'exit') openExit();
+  });
+
+  /* ================= 3. 文件授权弹窗 ================= */
+  var authDialog = document.getElementById('auth-dialog');
+  var authList = document.getElementById('auth-list');
+  var authInput = document.getElementById('auth-input');
+  var authError = document.getElementById('auth-error');
+  var authAdd = document.getElementById('auth-add');
+  var authSave = document.getElementById('auth-save');
+  var authCancel = document.getElementById('auth-cancel');
+
+  /* 原型内置数据；真实实现从 GET {prefix}/__fnos/authorizations 读取 */
+  var storedDirs = [
+    { path: '/workspace', removable: false },
+    { path: '/vol1/1000/docs', removable: true }
+  ];
+  var pendingDirs = [];
+
+  function openDialog(el, focusEl) {
+    el.classList.add('open');
+    el.setAttribute('aria-hidden', 'false');
+    if (focusEl) setTimeout(function () { focusEl.focus(); }, 0);
+  }
+  function closeDialog(el) {
+    el.classList.remove('open');
+    el.setAttribute('aria-hidden', 'true');
+  }
+
+  function dirsKey(list) {
+    return list.map(function (d) { return d.path; }).join('\n');
+  }
+  function isAuthDirty() {
+    return dirsKey(pendingDirs) !== dirsKey(storedDirs);
+  }
+
+  function renderAuthList() {
+    authList.textContent = '';
+    pendingDirs.forEach(function (dir, index) {
+      var row = document.createElement('div');
+      row.className = 'auth-row';
+
+      var path = document.createElement('span');
+      path.className = 'auth-path';
+      path.textContent = dir.path;
+      path.title = dir.path;
+      row.appendChild(path);
+
+      if (dir.removable) {
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'link-btn';
+        remove.textContent = '移除';
+        remove.addEventListener('click', function () {
+          pendingDirs.splice(index, 1);
+          authError.textContent = '';
+          renderAuthList();
+        });
+        row.appendChild(remove);
+      } else {
+        var badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = '默认';
+        row.appendChild(badge);
+      }
+      authList.appendChild(row);
+    });
+    authSave.disabled = !isAuthDirty();
+    authSave.textContent = '保存授权';
+  }
+
+  function openAuth() {
+    pendingDirs = storedDirs.map(function (d) { return { path: d.path, removable: d.removable }; });
+    authError.textContent = '';
+    authInput.value = '';
+    authInput.disabled = false;
+    authAdd.disabled = false;
+    authCancel.disabled = false;
+    renderAuthList();
+    openDialog(authDialog, authInput);
+  }
+
+  function addDir() {
+    var value = authInput.value.trim().replace(/\/+$/, '');
+    if (!value) {
+      authError.textContent = '请输入目录路径。';
+      authInput.focus();
+      return;
+    }
+    if (value.charAt(0) !== '/') {
+      authError.textContent = '请输入以 / 开头的绝对路径。';
+      authInput.focus();
+      return;
+    }
+    if (value.split('/').indexOf('..') !== -1) {
+      authError.textContent = '路径不能包含 ..';
+      authInput.focus();
+      return;
+    }
+    if (pendingDirs.some(function (d) { return d.path === value; })) {
+      authError.textContent = '该目录已在授权列表中。';
+      authInput.focus();
+      return;
+    }
+    pendingDirs.push({ path: value, removable: true });
+    authInput.value = '';
+    authError.textContent = '';
+    renderAuthList();
+    authInput.focus();
+  }
+
+  var authSaving = false;
+
+  function saveAuth() {
+    authSaving = true;
+    authSave.disabled = true;
+    authCancel.disabled = true;
+    authAdd.disabled = true;
+    authInput.disabled = true;
+    authSave.textContent = '保存中…';
+    /* 原型模拟；真实实现：
+       PUT {prefix}/__fnos/authorizations
+       headers: { 'X-CodeBuddy-User': uid, 'Content-Type': 'application/json' }
+       body: { dirs: pendingDirs.map(d => d.path) } */
+    setTimeout(function () {
+      authSaving = false;
+      storedDirs = pendingDirs.map(function (d) { return { path: d.path, removable: d.removable }; });
+      closeDialog(authDialog);
+      showToast('文件授权已保存');
+    }, 350);
+  }
+
+  authAdd.addEventListener('click', addDir);
+  authInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); addDir(); }
+  });
+  authCancel.addEventListener('click', function () { closeDialog(authDialog); });
+  authSave.addEventListener('click', saveAuth);
+
+  /* ================= 4. 彻底退出确认 ================= */
+  var exitDialog = document.getElementById('exit-dialog');
+  var exitError = document.getElementById('exit-error');
+  var exitCancel = document.getElementById('exit-cancel');
+  var exitConfirm = document.getElementById('exit-confirm');
+  var closedView = document.getElementById('closed-view');
+  var reopenBtn = document.getElementById('closed-reopen');
+
+  function openExit() {
+    exitError.textContent = '';
+    exitConfirm.disabled = false;
+    exitCancel.disabled = false;
+    exitConfirm.textContent = '彻底退出并停止实例';
+    openDialog(exitDialog, exitCancel);
+  }
+
+  function confirmExit() {
+    exitError.textContent = '';
+    exitConfirm.disabled = true;
+    exitCancel.disabled = true;
+    exitConfirm.textContent = '正在退出…';
+    /* 原型模拟；真实实现调用 stopOwnInstance()：
+       POST {prefix}/__fnos/stop-user，headers: { 'X-CodeBuddy-User': uid } */
+    setTimeout(function () {
+      closeDialog(exitDialog);
+      wrap.hidden = true;
+      closedView.classList.add('open');
+      closedView.setAttribute('aria-hidden', 'false');
+      reopenBtn.focus();
+    }, 450);
+  }
+
+  exitCancel.addEventListener('click', function () { closeDialog(exitDialog); });
+  exitConfirm.addEventListener('click', confirmExit);
+
+  reopenBtn.addEventListener('click', function () {
+    /* 真实实现：location.reload() */
+    closedView.classList.remove('open');
+    closedView.setAttribute('aria-hidden', 'true');
+    wrap.hidden = false;
+    place(px, py);
+  });
+
+  /* ================= 5. 遮罩点击 / Esc / 轻提示 ================= */
+  [authDialog, exitDialog].forEach(function (el) {
+    el.addEventListener('pointerdown', function (e) {
+      if (e.target !== el) return;
+      if (el === authDialog && authSaving) return;
+      if (el === exitDialog && exitConfirm.disabled) return;
+      closeDialog(el);
+    });
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (exitDialog.classList.contains('open')) {
+      if (!exitConfirm.disabled) closeDialog(exitDialog);
+      return;
+    }
+    if (authDialog.classList.contains('open')) {
+      if (!authSaving) closeDialog(authDialog);
+      return;
+    }
+    if (menuOpen) setMenu(false);
+  });
+
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+  function showToast(text) {
+    toastEl.textContent = text;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2200);
+  }
+
+  /* ================= 6. 初始位置 ================= */
+  place(viewport().w - wrap.offsetWidth - MARGIN, Math.round(viewport().h * 0.32));
+})();
+</script>
+</body>
+</html>

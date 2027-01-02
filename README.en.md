@@ -38,6 +38,13 @@ It bundles the official Web UI (chat, editor, terminal) and runs persistently on
 - If you choose the `default` or `acceptEdits` permission mode, operations that need approval pause until you return. Use `auto` for unattended operation.
 - Stopping the app in App Center, upgrading, or rebooting the NAS interrupts running tasks; conversation history is preserved and can be resumed in the UI.
 
+### Floating menu, file authorization and full exit
+
+- A draggable 44px floating button sits at the right edge (it snaps to the left or right edge) and opens a menu with **File authorization** and **Exit completely**.
+- **File authorization** lists directories currently authorized to this app for the NAS user through fnOS. The default workspace `users/<uid>/workspace` is always kept and cannot be removed. Adding a directory opens the fnOS system authorization dialog and refreshes the list after confirmation; removing directories takes effect after **Save authorization**.
+- File authorization relies on the fnOS `trim.file.userAccess` API scope and the platform token `TRIM_API_TOKEN`; when unavailable, the UI reports that file authorization is not supported.
+- **Exit completely** asks for confirmation, stops the current user's instance, and shows a stopped placeholder page (the old close-page-only option is removed). **Reopen** reloads the page and starts the instance on demand.
+
 ### Permission modes (set during installation or in App Settings; changing restarts the service automatically)
 
 | Mode | Description |

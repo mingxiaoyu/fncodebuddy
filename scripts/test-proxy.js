@@ -37,6 +37,9 @@ async function main() {
         if (req.url.endsWith('/events')) {
           res.writeHead(200, { 'content-type': 'text/event-stream' });
           res.write(`data: ${uid}\n\n`);
+        } else if (req.url.endsWith('/denied')) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Forbidden: directory not authorized' }));
         } else res.end(JSON.stringify({ uid, url: req.url }));
       });
       server.on('connection', socket => { allSockets.add(socket); socket.on('error', () => {}); socket.on('close', () => allSockets.delete(socket)); });
@@ -63,6 +66,36 @@ async function main() {
         if (!['1000', '1001'].includes(message.uid)) return child.send({ id: message.id, ok: false, status: message.uid === '9999' ? 403 : 503, error: 'private /home/user/password' });
         return child.send({ id: message.id, ok: true, stopped: true });
       }
+      if (message.op === 'authorizations' || message.op === 'put-authorizations') {
+        if (!['1000', '1001'].includes(message.uid)) {
+          return child.send({
+            id: message.id, ok: false,
+            status: message.uid === '9999' ? 403 : 503,
+            error: message.uid === '9999' ? 'User access denied' : '暂不支持文件授权',
+          });
+        }
+        if (message.op === 'authorizations') {
+          return child.send({
+            id: message.id, ok: true,
+            dirs: [
+              { path: `/data/users/${message.uid}/workspace`, removable: false },
+              { path: `/vol1/${message.uid}/docs`, removable: true },
+            ],
+          });
+        }
+        if (!Array.isArray(message.dirs)) return child.send({ id: message.id, ok: false, status: 400, error: '目录列表无效。' });
+        if (message.dirs.includes('/vol1/' + message.uid + '/notes')) {
+          return child.send({ id: message.id, ok: false, status: 503, error: '暂不支持文件授权' });
+        }
+        return child.send({
+          id: message.id, ok: true,
+          dirs: [
+            { path: `/data/users/${message.uid}/workspace`, removable: false },
+            ...message.dirs.filter(value => typeof value === 'string' && value.startsWith('/vol1/'))
+              .map(value => ({ path: value, removable: true })),
+          ],
+        });
+      }
       assert.ok(['ensure', 'connect'].includes(message.op));
       if (!['1000', '1001'].includes(message.uid)) return child.send({ id: message.id, ok: false, status: message.uid === '9999' ? 403 : 503, error: 'private /home/user/password' });
       const index = message.uid === '1000' ? 0 : 1;
@@ -76,15 +109,17 @@ async function main() {
       }, 10);
     });
     const [{ testPort: port }] = await once(child, 'message');
-    function request(url, headers = {}, stream = false, method = 'GET') {
+    function request(url, headers = {}, stream = false, method = 'GET', body = null) {
       return new Promise((resolve, reject) => {
         const req = http.request({ host: '127.0.0.1', port, path: url, method, headers: Array.isArray(headers) ? headers : { host: 'nas.local:5666', ...headers } }, res => {
           if (stream) return resolve({ req, res });
-          let body = '';
-          res.on('data', data => { body += data; });
-          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+          let responseBody = '';
+          res.on('data', data => { responseBody += data; });
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: responseBody }));
         });
-        req.on('error', reject); req.end();
+        req.on('error', reject);
+        if (body !== null) req.write(body);
+        req.end();
       });
     }
     const base = '/app/codebuddy';
@@ -94,6 +129,16 @@ async function main() {
     assert.equal(operations.filter(m => m.op === 'ensure').length, 0);
     for (const bad of [undefined, '0', '01', '-1', '1.0', '1e3', '1000,1001']) {
       assert.equal((await request(base + '/', bad === undefined ? {} : { 'x-trim-userid': bad })).status, 403);
+    }
+    // Gateway-produced 403/409 responses carry a non-forgeable marker header, so the
+    // frontend can tell them apart from upstream business 403s.
+    {
+      const gateway403 = await request(base + '/', { 'x-trim-userid': '1000', origin: 'https://evil.example' });
+      assert.equal(gateway403.status, 403);
+      assert.equal(gateway403.headers['x-fncb-gateway-error'], '1', 'gateway 403 must be marked');
+      const gateway409 = await request(base + '/api/v1/jobs', { 'x-trim-userid': '1000' });
+      assert.equal(gateway409.status, 409);
+      assert.equal(gateway409.headers['x-fncb-gateway-error'], '1', 'gateway 409 must be marked');
     }
     assert.equal((await request(base + '/', ['Host', 'nas.local', 'x-trim-userid', '1000', 'X-Trim-Userid', '1000'])).status, 403);
     for (const url of ['/api/v1/jobs', '/outside', base + '-other/', base + '/../outside', base + '/%2e%2e/outside']) assert.equal((await request(url, user('1000'))).status, 404);
@@ -111,6 +156,15 @@ async function main() {
       assert.equal(r.headers['set-cookie'], undefined);
       assert.equal(r.headers['content-security-policy'], "default-src 'self'");
     });
+    // A business 403 from the upstream instance is passed through unchanged and must NOT
+    // carry the gateway marker; the client must not treat it as an identity teardown.
+    {
+      const business403 = await request(base + '/api/v1/fs/denied', { ...user('1000'), 'x-fncb-gateway-error': '1' });
+      assert.equal(business403.status, 403);
+      assert.equal(JSON.parse(business403.body).error, 'Forbidden: directory not authorized');
+      assert.equal(business403.headers['x-fncb-gateway-error'], undefined, 'upstream 403 must not be marked');
+      assert.equal(business403.headers['content-type'], 'application/json');
+    }
     noHandle = true;
     assert.equal((await request(base + '/api/v1/jobs', user('1000'))).status, 503);
     assert.equal(attackerConnections, 0);
@@ -136,6 +190,69 @@ async function main() {
       const status = await request(base + url, user(uid), false, 'POST');
       assert.equal(status.status, uid === '9999' ? 403 : 200);
     }
+    const beforeAuth = operations.length;
+    const authGet = await request(base + '/__fnos/authorizations', user('1000'));
+    assert.equal(authGet.status, 200);
+    assert.equal(authGet.headers['cache-control'], 'no-store');
+    assert.deepEqual(JSON.parse(authGet.body), {
+      dirs: [
+        { path: '/data/users/1000/workspace', removable: false },
+        { path: '/vol1/1000/docs', removable: true },
+      ],
+    });
+    assert.equal((await request(base + '/__fnos/authorizations', { 'x-trim-userid': '1000' })).status, 409);
+    assert.equal((await request(base + '/__fnos/authorizations', { ...user('1000'), 'x-codebuddy-user': '1001' })).status, 409);
+    assert.equal((await request(base + '/__fnos/authorizations', user('1000'), false, 'POST')).status, 405);
+    assert.equal((await request(base + '/__fnos/authorizations', user('1000'), false, 'PUT')).status, 400);
+    assert.equal((await request(base + '/__fnos/authorizations', { ...user('1000'), 'content-type': 'text/plain' }, false, 'PUT', '{}')).status, 400);
+    assert.equal((await request(base + '/__fnos/authorizations', { ...user('1000'), 'content-type': 'application/json' }, false, 'PUT', '{bad')).status, 400);
+    const missingDirs = await request(base + '/__fnos/authorizations', { ...user('1000'), 'content-type': 'application/json' }, false, 'PUT', '{}');
+    assert.equal(missingDirs.status, 400);
+    assert.equal(JSON.parse(missingDirs.body).error, '目录列表无效。');
+    const authPut = await request(base + '/__fnos/authorizations', { ...user('1000'), 'content-type': 'application/json' }, false, 'PUT', JSON.stringify({ dirs: ['/vol1/1000/photos'] }));
+    assert.equal(authPut.status, 200);
+    assert.equal(authPut.headers['cache-control'], 'no-store');
+    assert.deepEqual(JSON.parse(authPut.body), {
+      dirs: [
+        { path: '/data/users/1000/workspace', removable: false },
+        { path: '/vol1/1000/photos', removable: true },
+      ],
+    });
+    const unsupportedPut = await request(base + '/__fnos/authorizations', { ...user('1000'), 'content-type': 'application/json' }, false, 'PUT', JSON.stringify({ dirs: ['/vol1/1000/notes'] }));
+    assert.equal(unsupportedPut.status, 503);
+    assert.deepEqual(JSON.parse(unsupportedPut.body), { error: '暂不支持文件授权' });
+    const deniedAuth = await request(base + '/__fnos/authorizations', user('9999'));
+    assert.equal(deniedAuth.status, 403);
+    assert.deepEqual(JSON.parse(deniedAuth.body), { error: 'User access denied' });
+    const unavailableAuth = await request(base + '/__fnos/authorizations', user('9998'));
+    assert.equal(unavailableAuth.status, 503);
+    assert.deepEqual(JSON.parse(unavailableAuth.body), { error: '暂不支持文件授权' });
+    const authOps = operations.slice(beforeAuth);
+    assert.deepEqual(authOps.filter(op => op.op === 'authorizations').map(op => op.uid), ['1000', '9999', '9998']);
+    const putOps = authOps.filter(op => op.op === 'put-authorizations');
+    assert.deepEqual(putOps.map(op => op.uid), ['1000', '1000', '1000']);
+    assert.equal(putOps[0].dirs, undefined);
+    assert.deepEqual(putOps[1].dirs, ['/vol1/1000/photos']);
+    assert.deepEqual(putOps[2].dirs, ['/vol1/1000/notes']);
+    assert.equal(authOps.some(op => op.op === 'ensure'), false, 'authorization routes must not start an instance');
+    for (const route of ['/__fnos/trim-web-app.js', '/__fnos/auth-callback.html']) {
+      assert.equal((await request(base + route, { 'x-trim-userid': '1000' })).status, 200);
+    }
+    for (const route of ['/__fnos/trim-web-app.js', '/__fnos/auth-callback.html', '/__fnos/authorizations']) {
+      assert.equal((await request(base + route, { ...user('1000'), origin: 'https://evil.example' })).status, 403);
+    }
+    const sdk = await request(base + '/__fnos/trim-web-app.js', user('1000'));
+    assert.equal(sdk.status, 200);
+    assert.equal(sdk.headers['content-type'], 'text/javascript; charset=utf-8');
+    assert.equal(sdk.headers['cache-control'], 'no-store');
+    assert.match(sdk.body, /TrimApp/);
+    const callback = await request(base + '/__fnos/auth-callback.html', user('1000'));
+    assert.equal(callback.status, 200);
+    assert.equal(callback.headers['content-type'], 'text/html; charset=utf-8');
+    assert.equal(callback.headers['cache-control'], 'no-store');
+    assert.match(callback.body, /fncb-auth-callback/);
+    assert.match(callback.body, /trim-web-app\.js/);
+    assert.equal(operations.slice(beforeAuth).some(op => op.op === 'ensure'), false, 'static auth assets must not start an instance');
     const bootstrap = await request(base + '/__fnos/user-bootstrap.js', user('1000'));
     assert.equal(bootstrap.status, 200); assert.match(bootstrap.body, /installStorage/);
     const sw = await request(base + '/sw.js', user('1000'));

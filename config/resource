@@ -5,5 +5,8 @@
         "name": "codebuddy"
       }
     ]
-  }
+  },
+  "api-scope": [
+    "trim.file.userAccess"
+  ]
 }

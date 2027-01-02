@@ -9,3 +9,8 @@ and original integration code in this repository. The bundled WorkBuddy Code CLI
 (formerly CodeBuddy Code; @tencent-ai/codebuddy-code) is the property of Tencent and is distributed
 under its own license terms; it is fetched from npm during the build and is
 not relicensed by this repository.
+
+The vendored fnOS web app SDK at app/gateway/trim-web-app.js comes from
+@trimjs/web-app 0.7.0 (https://github.com/fygonas-labs/web-app) and is
+distributed under the MIT License as declared by its upstream package.
+See the upstream repository for its copyright and license notice.

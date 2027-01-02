@@ -17,16 +17,52 @@ class Storage {
   removeItem(k) { this.values.delete(String(k)); }
 }
 const tick = async () => { for (let i = 0; i < 15; i++) await new Promise(resolve => setImmediate(resolve)); };
+const settle = async (rounds = 3) => { for (let i = 0; i < rounds; i++) await tick(); };
+function fakeStyle() {
+  const style = {};
+  Object.defineProperty(style, 'cssText', {
+    enumerable: false,
+    get() { return Object.entries(style).map(([key, value]) => `${key}:${value}`).join(';'); },
+    set(text) {
+      for (const key of Object.keys(style)) delete style[key];
+      for (const part of String(text).split(';')) {
+        const index = part.indexOf(':');
+        if (index <= 0) continue;
+        style[part.slice(0, index).trim()] = part.slice(index + 1).trim();
+      }
+    },
+  });
+  return style;
+}
 function fakeElement(tag) {
   return {
     tagName: String(tag).toUpperCase(),
-    style: {}, attributes: {}, children: [], listeners: {},
+    style: fakeStyle(), attributes: {}, children: [], listeners: {},
     textContent: '', className: '', src: '', value: '', parentNode: null,
+    disabled: false, hidden: false, offsetWidth: 0, offsetHeight: 0,
+    pointerCaptured: new Set(),
     setAttribute(key, value) { this.attributes[key] = String(value); },
+    getAttribute(key) { return key in this.attributes ? this.attributes[key] : null; },
     removeAttribute(key) { delete this.attributes[key]; },
     appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+    replaceChildren(...nodes) {
+      for (const child of this.children) child.parentNode = null;
+      this.children = [];
+      for (const node of nodes) { node.parentNode = this; this.children.push(node); }
+    },
+    contains(node) {
+      for (let current = node; current; current = current.parentNode) if (current === this) return true;
+      return false;
+    },
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
-    click() { for (const fn of this.listeners.click || []) fn({ preventDefault() {}, stopPropagation() {} }); },
+    removeEventListener(type, fn) { if (this.listeners[type]) this.listeners[type] = this.listeners[type].filter(item => item !== fn); },
+    click() {
+      if (this.disabled) return;
+      for (const fn of [...(this.listeners.click || [])]) fn({ type: 'click', target: this, preventDefault() {}, stopPropagation() {} });
+    },
+    setPointerCapture(pointerId) { this.pointerCaptured.add(pointerId); },
+    releasePointerCapture(pointerId) { this.pointerCaptured.delete(pointerId); },
+    hasPointerCapture(pointerId) { return this.pointerCaptured.has(pointerId); },
     select() { this.selected = true; },
     focus() { this.focused = true; },
     remove() {
@@ -44,6 +80,24 @@ function findByAttribute(root, name) {
     if (found) return found;
   }
   return null;
+}
+function findByAttributeValue(root, name, value) {
+  for (const child of root.children || []) {
+    if (child.attributes && child.attributes[name] === value) return child;
+    const found = findByAttributeValue(child, name, value);
+    if (found) return found;
+  }
+  return null;
+}
+function fire(element, type, event = {}) {
+  for (const fn of [...(element.listeners[type] || [])]) {
+    fn({ type, target: element, preventDefault() {}, stopPropagation() {}, ...event });
+  }
+}
+function dispatch(target, type, props = {}) {
+  const event = new Event(type);
+  for (const [key, value] of Object.entries(props)) Object.defineProperty(event, key, { value });
+  target.dispatchEvent(event);
 }
 function findButton(root, text) {
   if (root.textContent === text) return root;
@@ -69,6 +123,49 @@ async function browser(uid, stores, options = {}) {
   let statusAuthenticated = false;
   const hostCalls = [];
   let parent = null;
+  const authRequests = [];
+  const trimCalls = [];
+  let authSupported = options.authUnsupported !== true;
+  let authPutError = options.authPutError || null;
+  let exitFailOnce = Boolean(options.exitFail);
+  let authPopup = null;
+  let authPopupState = null;
+  let authDirs = options.authDirs
+    ? options.authDirs.map(dir => ({ path: dir.path, removable: Boolean(dir.removable) }))
+    : [
+      { path: `/data/users/${uid}/workspace`, removable: false },
+      { path: `/vol1/${uid}/docs`, removable: true },
+    ];
+  const defaultSdkAuthorize = async path => {
+    const key = path.replace(/\/+$/, '') || '/';
+    if (!authDirs.some(dir => (dir.path.replace(/\/+$/, '') || '/') === key)) authDirs.push({ path: key, removable: true });
+    return { code: 0, msg: '', data: true };
+  };
+  let sdkAuthorize = defaultSdkAuthorize;
+  class FakeTrimApp {
+    constructor(config) { trimCalls.push({ type: 'construct', config }); }
+    get isWeb() { return Boolean(options.standaloneAuth); }
+    get isStandaloneWeb() { return Boolean(options.standaloneAuth); }
+    async ready() {}
+    async authorizeUserFile(path) {
+      trimCalls.push({ type: 'authorizeUserFile', path });
+      return sdkAuthorize(path);
+    }
+    async buildAppAuthUrl(method, params) {
+      trimCalls.push({ type: 'buildAppAuthUrl', method, params });
+      const query = new URLSearchParams({
+        method,
+        appName: params.appName,
+        path: params.path,
+        redirect_uri: params.redirectUri,
+        state: params.state,
+      });
+      return 'http://nas.local/app-auth/authorize-user-file?' + query.toString();
+    }
+    parseAppAuthCallback() {
+      return { status: 'success', method: 'authorizeUserFile', appName: 'codebuddy', state: 'test', path: [] };
+    }
+  }
   const windowListeners = {};
   const target = {
     addEventListener(type, fn) { (windowListeners[type] ||= new Set()).add(fn); },
@@ -114,15 +211,18 @@ async function browser(uid, stores, options = {}) {
     close() { this.closed = true; this.dispatchEvent(new Event('close')); }
   }
   const body = fakeElement('body');
-  const originalReplaceChildren = body.replaceChildren;
   body.replaceChildren = (...nodes) => {
+    for (const child of body.children) child.parentNode = null;
     body.children = [];
     for (const node of nodes) if (node && typeof node === 'object') body.appendChild(node);
     notice = nodes.map(node => node && node.textContent || '').join('');
   };
+  const viewportTarget = new EventTarget();
   const context = {
     URL, URLSearchParams, Request, Response, Headers, AbortController, ReadableStream, Event, DOMException,
-    setTimeout, clearTimeout,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    innerWidth: 1024, innerHeight: 768,
+    visualViewport: viewportTarget,
     indexedDB: {
       deleteDatabase(name) { assert.equal(name, 'mcp-ui-cache'); const req = {}; setImmediate(() => req.onsuccess()); return req; },
       open(name) { return name; },
@@ -132,11 +232,24 @@ async function browser(uid, stores, options = {}) {
     history: { replaceState(...args) { context.cleanedURL = args[2]; } },
     addEventListener: target.addEventListener.bind(target),
     removeEventListener: target.removeEventListener.bind(target),
-    open(url, targetName) { opened.push([url, targetName]); return { closed: false, close() {} }; },
+    open(url, targetName, features) {
+      if (features === undefined) opened.push([url, targetName]);
+      else opened.push([url, targetName, features]);
+      const popup = { closed: false, close() { this.closed = true; } };
+      if (typeof url === 'string' && url.includes('/app-auth/authorize-user-file')) {
+        const parsed = new URL(url);
+        authPopupState = parsed.searchParams.get('state');
+        authPopup = popup;
+      }
+      return popup;
+    },
     document: {
       currentScript: { src: 'http://nas.local' + prefix + '/__fnos/user-bootstrap.js', dataset: { entry: '/assets/fixture.js', qr: '/assets/browser-test.js' } },
       visibilityState: 'visible', addEventListener: docTarget.addEventListener.bind(docTarget),
+      removeEventListener: docTarget.removeEventListener.bind(docTarget),
       createElement: fakeElement,
+      createElementNS(namespace, tag) { return fakeElement(tag); },
+      querySelector() { return null; },
       execCommand() { return false; },
       body,
     },
@@ -173,6 +286,26 @@ async function browser(uid, stores, options = {}) {
         if (expected && expected !== trusted) return new Response('{}', { status: 409 });
         return new Response(JSON.stringify({ token: 'a'.repeat(64) }), { status: 200 });
       }
+      if (request.url.endsWith('/__fnos/authorizations')) {
+        const expected = request.headers.get('X-CodeBuddy-User');
+        if (expected !== trusted) return new Response(JSON.stringify({ error: '身份失效' }), { status: 409 });
+        if (request.method === 'GET') {
+          authRequests.push({ method: 'GET', cache: request.cache, user: expected });
+          if (!authSupported) return new Response('{}', { status: 503 });
+          return new Response(JSON.stringify({ dirs: authDirs }), { status: 200 });
+        }
+        if (request.method === 'PUT') {
+          assert.equal(request.headers.get('Content-Type'), 'application/json');
+          const body = await request.json();
+          authRequests.push({ method: 'PUT', body, cache: request.cache, user: expected });
+          if (authPutError) return new Response(JSON.stringify({ error: authPutError }), { status: 502 });
+          assert.ok(body && Array.isArray(body.dirs));
+          const desired = new Set(body.dirs.map(value => String(value).replace(/\/+$/, '') || '/'));
+          authDirs = authDirs.filter(dir => !dir.removable || desired.has(dir.path.replace(/\/+$/, '') || '/'));
+          return new Response(JSON.stringify({ dirs: authDirs }), { status: 200 });
+        }
+        return new Response('{}', { status: 405 });
+      }
       if (/\/null-(204|205|304)$/.test(request.url)) {
         const empty = new Response(null, { status: Number(request.url.slice(-3)) });
         // Edge may expose a non-null body stream on null-body statuses; wrapping it in a
@@ -183,6 +316,10 @@ async function browser(uid, stores, options = {}) {
       if (request.url.endsWith('/__fnos/stop-user')) {
         assert.equal(request.method, 'POST');
         assert.equal(request.headers.get('X-CodeBuddy-User'), trusted);
+        if (exitFailOnce) {
+          exitFailOnce = false;
+          return new Response('{}', { status: 500 });
+        }
         return new Response(JSON.stringify({ stopped: true }), { status: 200 });
       }
       if (request.url.endsWith('/api/v1/auth/account/login')) {
@@ -191,6 +328,11 @@ async function browser(uid, stores, options = {}) {
       }
       if (request.url.endsWith('/api/v1/auth/account/status')) {
         return new Response(JSON.stringify({ authenticated: statusAuthenticated }));
+      }
+      // A business 403 from the upstream CodeBuddy instance (e.g. listing an unauthorized
+      // directory) must NOT tear down the page the way a gateway identity rejection does.
+      if (request.url.endsWith('/api/v1/fs/list')) {
+        return new Response(JSON.stringify({ error: 'Forbidden: directory not authorized' }), { status: 403, headers: { 'content-type': 'application/json' } });
       }
       if (request.url.endsWith('/events')) {
         streamSignal = request.signal;
@@ -217,13 +359,19 @@ async function browser(uid, stores, options = {}) {
         },
       };
     },
+    async __testImportTrim(url) {
+      assert.equal(url, 'http://nas.local' + prefix + '/__fnos/trim-web-app.js');
+      trimCalls.push({ type: 'import', url });
+      return { TrimApp: FakeTrimApp };
+    },
   };
   context.window = context;
   context.parent = parent || undefined;
   vm.createContext(context);
   const testSource = source
     .replace('await import(moduleURL.href)', 'await globalThis.__testImport(moduleURL.href)')
-    .replace('import(qrURL.href)', 'globalThis.__testImportQR(qrURL.href)');
+    .replace('import(qrURL.href)', 'globalThis.__testImportQR(qrURL.href)')
+    .replace('import(trimURL.href)', 'globalThis.__testImportTrim(trimURL.href)');
   vm.runInContext(testSource, context);
   await tick();
   if (options.hostBridge) { await tick(); await tick(); }
@@ -324,72 +472,537 @@ async function browser(uid, stores, options = {}) {
   const stream = await context.fetch(prefix + '/events');
   const reader = stream.body.getReader(); await reader.read();
   await assert.rejects(context.navigator.serviceWorker.register(prefix + '/sw.js'), /disabled/);
-  const trigger = findByAttribute(body, 'data-fncb-close-trigger');
-  assert.ok(trigger, 'close trigger injected after app import');
-  const closeDialog = findByAttribute(body, 'data-fncb-close-dialog');
+  const root = findByAttribute(body, 'data-fncb-menu-root');
+  assert.ok(root, 'floating menu injected after app import');
+  const trigger = findByAttribute(body, 'data-fncb-menu-trigger');
+  const menu = findByAttribute(body, 'data-fncb-menu');
+  const authDialog = findByAttribute(body, 'data-fncb-auth-dialog');
+  const exitDialog = findByAttribute(body, 'data-fncb-exit-dialog');
   const closedView = findByAttribute(body, 'data-fncb-closed-view');
+  assert.equal(findByAttribute(body, 'data-fncb-close-trigger'), null, 'old close strip removed');
+  assert.equal(findByAttribute(body, 'data-fncb-close-dialog'), null, 'old close dialog removed');
+  assert.equal(textOf(body).includes('仅关闭界面'), false, 'old close UI text removed');
+  assert.equal(trigger.tagName, 'BUTTON');
+  assert.equal(trigger.getAttribute('type'), 'button');
+  assert.equal(trigger.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(trigger.getAttribute('aria-label'), '打开 WorkBuddy 菜单');
+  assert.equal(trigger.getAttribute('title'), 'WorkBuddy 菜单');
+  assert.match(root.style.cssText, /width:44px;height:44px/);
+  assert.match(trigger.style.cssText, /border-radius:50%/);
+  assert.equal(menu.getAttribute('role'), 'menu');
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.style.display, 'none');
+  const authItem = findByAttributeValue(menu, 'data-fncb-menu-item', 'auth');
+  const exitItem = findByAttributeValue(menu, 'data-fncb-menu-item', 'exit');
+  assert.ok(authItem); assert.equal(textOf(authItem), '文件授权');
+  assert.ok(exitItem); assert.equal(textOf(exitItem), '彻底退出');
+  assert.equal(authDialog.getAttribute('role'), 'dialog');
+  assert.equal(authDialog.getAttribute('aria-modal'), 'true');
+  assert.equal(authDialog.style.display, 'none');
+  assert.equal(exitDialog.getAttribute('role'), 'dialog');
+  assert.equal(exitDialog.getAttribute('aria-modal'), 'true');
+  assert.equal(exitDialog.style.display, 'none');
+  assert.equal(closedView.style.display, 'none');
+  assert.equal(root.style.transform, 'translate3d(972px,246px,0)');
+  assert.equal(root.getAttribute('data-side'), 'right');
+  assert.equal(root.style.position, 'fixed');
+  const tapFab = () => {
+    fire(trigger, 'pointerdown', { button: 0, pointerId: 41, clientX: 500, clientY: 500 });
+    fire(trigger, 'pointerup', {});
+  };
+  const showMenu = () => {
+    assert.equal(menu.style.display, 'none');
+    tapFab();
+    assert.equal(menu.style.display, 'flex');
+    assert.equal(menu.hidden, false);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  };
   if (options.hostBridge) {
     const titleCall = hostCalls.find(call => call.method === 'setTitle');
     assert.ok(titleCall, 'fnOS host title set on init');
     assert.equal(titleCall.args[0], 'WorkBuddy Code CLI');
     const tips = hostCalls.find(call => call.method === 'setExitPageTips' && call.args && call.args[0]);
-    assert.ok(tips, 'fnOS host exit tips registered on init');
-    assert.equal(tips.args[0].title, '关闭 WorkBuddy');
-    assert.match(tips.args[0].content, /仅关闭界面/);
+    assert.equal(tips, undefined, 'fnOS native close does not show an exit confirmation');
   }
-  if (options.closeFlow) {
-    assert.equal(trigger.textContent, '关闭');
-    assert.equal(closeDialog.style.display, 'none');
-    trigger.click();
-    assert.equal(closeDialog.style.display, 'flex');
-    const defaultButton = findByAttribute(closeDialog, 'data-fncb-close-default');
-    const stopButton = findByAttribute(closeDialog, 'data-fncb-close-stop');
-    const cancelButton = findByAttribute(closeDialog, 'data-fncb-close-cancel');
-    assert.equal(defaultButton.textContent, '仅关闭界面');
-    assert.equal(stopButton.textContent, '停止我的实例并关闭');
-    assert.equal(cancelButton.textContent, '取消');
-    assert.equal(defaultButton.focused, true, 'default action is close UI only');
-    assert.equal(findByAttribute(closeDialog, 'data-fncb-close-remember'), null);
-    cancelButton.click();
-    assert.equal(closeDialog.style.display, 'none');
-    assert.equal(closedView.style.display, 'none');
-    const beforeDefault = network.length;
-    const closeCallsBeforeDefault = hostCalls.filter(call => call.method === 'close').length;
-    trigger.click(); defaultButton.click(); await tick();
-    assert.equal(closedView.style.display, 'flex');
-    assert.match(textOf(closedView), /当前用户的实例仍在后台运行/);
-    assert.equal(network.slice(beforeDefault).some(request => request.url.endsWith('/__fnos/stop-user')), false);
-    if (options.hostBridge) {
-      assert.equal(hostCalls.filter(call => call.method === 'close').length, closeCallsBeforeDefault + 1, 'default action asks fnOS host to close page');
-      const clearTips = hostCalls.map(call => call.method).lastIndexOf('setExitPageTips');
-      const closeCall = hostCalls.map(call => call.method).lastIndexOf('close');
-      assert.ok(clearTips > 0 && clearTips < closeCall, 'exit tips cleared before host close');
+  if (options.menuFlow) {
+    // Tap toggles menu
+    tapFab();
+    assert.equal(menu.style.display, 'flex');
+    assert.equal(menu.hidden, false);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+    assert.equal(menu.style.right, 'calc(100% + 8px)');
+    assert.equal(menu.style.left, 'auto');
+    tapFab();
+    assert.equal(menu.style.display, 'none');
+    assert.equal(menu.hidden, true);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+
+    // Outside pointerdown and Escape close menu
+    showMenu();
+    dispatch(docTarget, 'pointerdown', { target: body });
+    assert.equal(menu.style.display, 'none');
+    showMenu();
+    dispatch(docTarget, 'keydown', { key: 'Escape' });
+    assert.equal(menu.style.display, 'none');
+
+    // Drag threshold, capture, menu close while dragging, left snap
+    fire(trigger, 'pointerdown', { button: 0, pointerId: 7, clientX: 1000, clientY: 250 });
+    assert.equal(trigger.hasPointerCapture(7), true);
+    fire(trigger, 'pointermove', { clientX: 999, clientY: 250 });
+    assert.equal(root.style.transform, 'translate3d(972px,246px,0)');
+    fire(trigger, 'pointerup', {});
+    assert.equal(trigger.hasPointerCapture(7), false);
+    assert.equal(menu.style.display, 'flex', 'movement below threshold is a tap');
+    fire(trigger, 'pointerdown', { button: 0, pointerId: 8, clientX: 1000, clientY: 250 });
+    fire(trigger, 'pointermove', { clientX: 990, clientY: 250 });
+    assert.equal(menu.style.display, 'none', 'drag closes menu');
+    fire(trigger, 'pointermove', { clientX: 300, clientY: 400 });
+    assert.equal(root.style.transform, 'translate3d(272px,396px,0)');
+    assert.equal(root.getAttribute('data-side'), 'left');
+    fire(trigger, 'pointerup', {});
+    assert.equal(trigger.hasPointerCapture(8), false);
+    assert.equal(root.style.transform, 'translate3d(8px,396px,0)');
+    assert.equal(root.getAttribute('data-side'), 'left');
+    assert.equal(menu.style.display, 'none');
+
+    // Left side menu expands right; centered vertically
+    tapFab();
+    assert.equal(menu.style.display, 'flex');
+    assert.equal(menu.style.left, 'calc(100% + 8px)');
+    assert.equal(menu.style.right, 'auto');
+    assert.equal(menu.style.top, '50%');
+    assert.equal(menu.style.transform, 'translateY(-50%)');
+    assert.equal(menu.className, '');
+    tapFab();
+
+    // Top edge flips menu to top:0
+    fire(trigger, 'pointerdown', { button: 0, pointerId: 9, clientX: 20, clientY: 400 });
+    fire(trigger, 'pointermove', { clientX: 20, clientY: 30 });
+    fire(trigger, 'pointerup', {});
+    assert.equal(root.style.transform, 'translate3d(8px,26px,0)');
+    menu.offsetHeight = 120;
+    tapFab();
+    assert.equal(menu.className, 'top');
+    assert.equal(menu.style.top, '0');
+    assert.equal(menu.style.transform, 'none');
+    tapFab();
+
+    // Bottom edge flips menu to bottom:0 and clamps inside viewport
+    fire(trigger, 'pointerdown', { button: 0, pointerId: 10, clientX: 20, clientY: 30 });
+    fire(trigger, 'pointermove', { clientX: 20, clientY: 760 });
+    fire(trigger, 'pointerup', {});
+    assert.equal(root.style.transform, 'translate3d(8px,716px,0)');
+    tapFab();
+    assert.equal(menu.className, 'bottom');
+    assert.equal(menu.style.top, 'auto');
+    assert.equal(menu.style.bottom, '0');
+    assert.equal(menu.style.transform, 'none');
+    tapFab();
+
+    // Viewport resize and visualViewport resize re-clamp current position
+    context.innerWidth = 400; context.innerHeight = 300;
+    dispatch(target, 'resize');
+    assert.equal(root.style.transform, 'translate3d(8px,248px,0)');
+    context.innerWidth = 1024; context.innerHeight = 768;
+    dispatch(target, 'resize');
+    assert.equal(root.style.transform, 'translate3d(8px,248px,0)');
+    context.innerWidth = 200; context.innerHeight = 200;
+    dispatch(viewportTarget, 'resize');
+    assert.equal(root.style.transform, 'translate3d(8px,148px,0)');
+    context.innerWidth = 1024; context.innerHeight = 768;
+    dispatch(target, 'resize');
+    assert.equal(root.style.transform, 'translate3d(8px,148px,0)');
+
+    // Auth dialog open/close and focus
+    showMenu();
+    authItem.click();
+    assert.equal(menu.style.display, 'none');
+    assert.equal(authDialog.style.display, 'flex');
+    assert.equal(authDialog.getAttribute('aria-hidden'), 'false');
+    await settle();
+    assert.equal(findByAttribute(authDialog, 'data-fncb-auth-error').textContent, '');
+    dispatch(docTarget, 'keydown', { key: 'Escape' });
+    assert.equal(authDialog.style.display, 'none');
+    assert.equal(authDialog.getAttribute('aria-hidden'), 'true');
+    assert.equal(trigger.focused, true);
+    showMenu();
+    authItem.click();
+    await settle();
+    fire(authDialog, 'click', { target: authDialog });
+    assert.equal(authDialog.style.display, 'none');
+
+    // Exit dialog cancel / Esc / overlay
+    const exitCancel = findByAttribute(exitDialog, 'data-fncb-exit-cancel');
+    const exitConfirm = findByAttribute(exitDialog, 'data-fncb-exit-confirm');
+    const exitError = findByAttribute(exitDialog, 'data-fncb-exit-error');
+    const openExit = () => { showMenu(); exitItem.click(); };
+    openExit();
+    assert.equal(exitDialog.style.display, 'flex');
+    assert.equal(exitDialog.getAttribute('aria-hidden'), 'false');
+    assert.equal(exitCancel.focused, true);
+    assert.equal(exitConfirm.textContent, '彻底退出并停止实例');
+    assert.equal(exitConfirm.disabled, false);
+    assert.equal(exitCancel.disabled, false);
+    exitCancel.click();
+    assert.equal(exitDialog.style.display, 'none');
+    assert.equal(exitDialog.getAttribute('aria-hidden'), 'true');
+    assert.equal(trigger.focused, true);
+    openExit();
+    dispatch(docTarget, 'keydown', { key: 'Escape' });
+    assert.equal(exitDialog.style.display, 'none');
+    openExit();
+    fire(exitDialog, 'click', { target: exitDialog });
+    assert.equal(exitDialog.style.display, 'none');
+
+    const stopRequests = () => network.filter(request => request.url.endsWith('/__fnos/stop-user'));
+    const closeCalls = () => hostCalls.filter(call => call.method === 'close').length;
+
+    if (options.exitFail) {
+      openExit();
+      const before = stopRequests().length;
+      exitConfirm.click();
+      assert.equal(exitConfirm.disabled, true);
+      assert.equal(exitCancel.disabled, true);
+      assert.equal(exitConfirm.textContent, '正在退出…');
+      dispatch(docTarget, 'keydown', { key: 'Escape' });
+      assert.equal(exitDialog.style.display, 'flex', 'Esc ignored while stopping');
+      fire(exitDialog, 'click', { target: exitDialog });
+      assert.equal(exitDialog.style.display, 'flex', 'overlay ignored while stopping');
+      await settle();
+      assert.equal(stopRequests().length, before + 1);
+      assert.equal(exitError.textContent, '退出失败，请稍后重试。');
+      assert.equal(exitConfirm.disabled, false);
+      assert.equal(exitCancel.disabled, false);
+      assert.equal(exitConfirm.textContent, '彻底退出并停止实例');
+      assert.equal(exitDialog.style.display, 'flex');
+      assert.equal(closedView.style.display, 'none');
+      assert.notEqual(root.style.display, 'none');
+      assert.equal(await (await context.fetch(prefix + '/api/v1/jobs')).text(), 'ok');
+      exitCancel.click();
+      assert.equal(exitDialog.style.display, 'none');
+      assert.equal(exitError.textContent, '');
     }
-    const reopen = findByAttribute(closedView, 'data-fncb-close-reopen');
-    assert.equal(reopen.textContent, '重新打开界面');
-    reopen.click();
-    assert.equal(closedView.style.display, 'none');
-    assert.equal(trigger.style.display, '');
-    const closeCallsBeforeStop = hostCalls.filter(call => call.method === 'close').length;
-    trigger.click(); stopButton.click(); await tick();
-    const stopRequest = network.find(request => request.url.endsWith('/__fnos/stop-user'));
-    assert.ok(stopRequest, 'stop requests own instance endpoint');
+
+    openExit();
+    const beforeStop = stopRequests().length;
+    const beforeClose = closeCalls();
+    exitConfirm.click();
+    assert.equal(exitConfirm.disabled, true);
+    assert.equal(exitConfirm.textContent, '正在退出…');
+    await settle();
+    assert.equal(stopRequests().length, beforeStop + 1);
+    const stopRequest = stopRequests().at(-1);
     assert.equal(stopRequest.method, 'POST');
     assert.equal(stopRequest.headers.get('X-CodeBuddy-User'), uid);
+    assert.equal(exitDialog.style.display, 'none');
+    assert.equal(root.hidden, true);
+    assert.equal(root.style.display, 'none');
     assert.equal(closedView.style.display, 'flex');
-    assert.match(textOf(closedView), /已停止当前用户的实例/);
+    assert.equal(closedView.getAttribute('aria-hidden'), 'false');
+    const reopen = findByAttribute(closedView, 'data-fncb-closed-reopen');
     assert.equal(reopen.textContent, '重新打开');
+    assert.equal(reopen.focused, true);
+    assert.match(textOf(closedView), /已停止当前用户的实例/);
+    assert.match(textOf(closedView), /下次打开 WorkBuddy 时会重新启动。/);
     if (options.hostBridge) {
-      assert.equal(hostCalls.filter(call => call.method === 'close').length, closeCallsBeforeStop + 1, 'stop action closes host page after stop succeeds');
+      await tick();
+      assert.equal(closeCalls(), beforeClose + 1, 'stop action closes host page after stop succeeds');
+      const clearTips = hostCalls.map(call => call.method).lastIndexOf('setExitPageTips');
+      const closeCall = hostCalls.map(call => call.method).lastIndexOf('close');
+      assert.ok(clearTips >= 0 && clearTips < closeCall, 'exit tips cleared before host close');
+      assert.equal(hostCalls[clearTips].args.length, 0);
     }
     await assert.rejects(context.fetch(prefix + '/api/v1/jobs'), /stopped/);
-    assert.equal(network.some(request => request.url.endsWith('/__fnos/stop-user')), true);
-    const stopCount = network.filter(request => request.url.endsWith('/__fnos/stop-user')).length;
-    assert.equal(stopCount, 1, 'stopped UI does not re-request identity or restart');
+    assert.equal(stopRequests().length, beforeStop + 1, 'stopped UI does not restart or re-request');
     assert.equal([...stores[0].values.keys()].some(key => /close|stop/i.test(key)), false, 'no remembered close preference');
     reopen.click();
     assert.equal(context.reloaded, true);
     return;
+  }
+  if (options.authFlow) {
+    const input = findByAttributeValue(authDialog, 'aria-label', '目录路径');
+    const addBtn = findByAttribute(authDialog, 'data-fncb-auth-add');
+    const cancelBtn = findByAttribute(authDialog, 'data-fncb-auth-cancel');
+    const saveBtn = findByAttribute(authDialog, 'data-fncb-auth-save');
+    const errorEl = findByAttribute(authDialog, 'data-fncb-auth-error');
+    const listEl = findByAttribute(authDialog, 'data-fncb-auth-list');
+    assert.equal(input.getAttribute('placeholder'), '输入目录绝对路径，例如 /vol1/1000/docs');
+    assert.equal(addBtn.textContent, '添加');
+    assert.equal(cancelBtn.textContent, '取消');
+    assert.equal(saveBtn.textContent, '保存授权');
+    const openAuth = async () => {
+      assert.equal(authDialog.style.display, 'none');
+      showMenu();
+      authItem.click();
+      assert.equal(menu.style.display, 'none');
+      assert.equal(authDialog.style.display, 'flex');
+      assert.equal(authDialog.getAttribute('aria-hidden'), 'false');
+      assert.equal(input.focused, true);
+      await settle();
+    };
+    await openAuth();
+    assert.equal(authRequests.length, 1);
+    assert.deepEqual(authRequests[0], { method: 'GET', cache: 'no-store', user: uid });
+
+    if (options.authFlow === 'unsupported') {
+      assert.equal(errorEl.textContent, '暂不支持文件授权');
+      assert.equal(listEl.children.length, 0);
+      assert.equal(addBtn.disabled, true);
+      assert.equal(saveBtn.disabled, true);
+      assert.equal(cancelBtn.disabled, false);
+      cancelBtn.click();
+      assert.equal(authDialog.style.display, 'none');
+    } else if (options.authFlow === 'standalone' || options.authFlow === 'standaloneCancel') {
+      assert.equal(listEl.children.length, 2);
+      assert.equal(addBtn.disabled, false);
+      assert.equal(saveBtn.disabled, true);
+      const popupStart = opened.length;
+      const firstPath = `/vol1/${uid}/shared`;
+      input.value = firstPath;
+      addBtn.click();
+      assert.equal(addBtn.textContent, '授权中…');
+      assert.equal(addBtn.disabled, true);
+      assert.equal(cancelBtn.disabled, true);
+      assert.equal(input.disabled, true);
+      await settle();
+      const buildCall = trimCalls.find(call => call.type === 'buildAppAuthUrl');
+      assert.ok(buildCall, 'standalone flow requests system auth URL');
+      assert.equal(buildCall.method, 'authorizeUserFile');
+      assert.equal(buildCall.params.appName, 'codebuddy');
+      assert.equal(buildCall.params.path, firstPath);
+      assert.equal(buildCall.params.redirectUri, prefix + '/__fnos/auth-callback.html');
+      assert.equal(buildCall.params.state, authPopupState);
+      assert.match(authPopupState, /^[0-9a-f]{32}$/);
+      assert.equal(opened.length, popupStart + 1);
+      const authOpen = opened.at(-1);
+      assert.equal(authOpen[1], '_blank');
+      assert.equal(authOpen[2], 'width=750,height=630');
+      const openedURL = new URL(authOpen[0]);
+      assert.equal(openedURL.pathname, '/app-auth/authorize-user-file');
+      assert.equal(openedURL.searchParams.get('method'), 'authorizeUserFile');
+      assert.equal(openedURL.searchParams.get('appName'), 'codebuddy');
+      assert.equal(openedURL.searchParams.get('path'), firstPath);
+      assert.equal(openedURL.searchParams.get('state'), authPopupState);
+      assert.equal(openedURL.searchParams.get('redirect_uri'), prefix + '/__fnos/auth-callback.html');
+      // Wrong state is ignored
+      dispatch(target, 'message', {
+        origin: 'http://nas.local',
+        data: { type: 'fncb-auth-callback', status: 'success', method: 'authorizeUserFile', appName: 'codebuddy', state: 'wrong' },
+      });
+      assert.equal(addBtn.textContent, '授权中…');
+      assert.equal(listEl.children.length, 2);
+      if (options.authFlow === 'standaloneCancel') {
+        // Explicit cancel callback keeps list unchanged
+        dispatch(target, 'message', {
+          origin: 'http://nas.local',
+          data: { type: 'fncb-auth-callback', status: 'cancel', error: 'access_denied', method: 'authorizeUserFile', appName: 'codebuddy', state: authPopupState },
+        });
+        await settle();
+        assert.equal(errorEl.textContent, '未完成系统授权。');
+        assert.equal(addBtn.textContent, '添加');
+        assert.equal(addBtn.disabled, false);
+        assert.equal(cancelBtn.disabled, false);
+        assert.equal(input.disabled, false);
+        assert.equal(listEl.children.length, 2);
+        // Popup closed without callback falls back to GET verification
+        const secondPath = `/vol1/${uid}/shared2`;
+        input.value = secondPath;
+        addBtn.click();
+        await settle();
+        assert.equal(opened.length, popupStart + 2);
+        authPopup.closed = true;
+        dispatch(target, 'focus', {});
+        await new Promise(resolve => setTimeout(resolve, 220));
+        await settle();
+        assert.equal(errorEl.textContent, '未完成系统授权。');
+        assert.equal(addBtn.textContent, '添加');
+        assert.equal(listEl.children.length, 2);
+        assert.equal(authDirs.some(dir => dir.path === secondPath), false);
+        assert.equal(authRequests.length, 2, 'initial GET plus popup-close verification GET');
+      } else {
+        authDirs.push({ path: firstPath, removable: true });
+        dispatch(target, 'message', {
+          origin: 'http://nas.local',
+          data: { type: 'fncb-auth-callback', status: 'success', method: 'authorizeUserFile', appName: 'codebuddy', state: authPopupState },
+        });
+        await settle();
+        assert.equal(authRequests.length, 2);
+        assert.equal(authRequests[1].method, 'GET');
+        assert.equal(listEl.children.length, 3);
+        assert.equal(listEl.children[2].children[0].textContent, firstPath);
+        assert.ok(findByAttribute(listEl.children[2], 'data-fncb-auth-remove'));
+        assert.equal(input.value, '');
+        assert.equal(errorEl.textContent, '');
+        assert.equal(addBtn.textContent, '添加');
+        assert.equal(addBtn.disabled, false);
+        assert.equal(saveBtn.disabled, true);
+        cancelBtn.click();
+      }
+    } else {
+      assert.equal(input.focused, true);
+      assert.equal(saveBtn.disabled, true, 'save disabled without changes');
+      assert.equal(addBtn.disabled, false);
+      assert.equal(listEl.children.length, 2);
+      const row0 = listEl.children[0];
+      const row1 = listEl.children[1];
+      assert.equal(row0.children[0].textContent, `/data/users/${uid}/workspace`);
+      assert.equal(row0.children[1].textContent, '默认');
+      assert.equal(findByAttribute(row0, 'data-fncb-auth-remove'), null, 'default dir is not removable');
+      assert.equal(row1.children[0].textContent, `/vol1/${uid}/docs`);
+      const removeDocs = findByAttribute(row1, 'data-fncb-auth-remove');
+      assert.equal(removeDocs.textContent, '移除');
+
+      // Frontend validation
+      addBtn.click();
+      assert.equal(errorEl.textContent, '请输入目录路径。');
+      input.value = 'vol1/x';
+      addBtn.click();
+      assert.equal(errorEl.textContent, '请输入以 / 开头的绝对路径。');
+      input.value = '/vol1/../etc';
+      addBtn.click();
+      assert.equal(errorEl.textContent, '路径不能包含 ..');
+      input.value = `/vol1/${uid}/docs/`;
+      addBtn.click();
+      assert.equal(errorEl.textContent, '该目录已在授权列表中。');
+      assert.equal(authRequests.length, 1);
+
+      // Add via SDK user gesture and refresh from GET
+      input.value = `/vol1/${uid}/photos/`;
+      fire(input, 'keydown', { key: 'Enter' });
+      assert.equal(addBtn.disabled, true);
+      assert.equal(addBtn.textContent, '授权中…');
+      assert.equal(input.disabled, true);
+      assert.equal(cancelBtn.disabled, true);
+      assert.equal(saveBtn.disabled, true);
+      await settle();
+      assert.equal(trimCalls.find(call => call.type === 'construct').config.appName, 'codebuddy');
+      assert.equal(trimCalls.filter(call => call.type === 'authorizeUserFile').length, 1);
+      assert.equal(trimCalls.find(call => call.type === 'authorizeUserFile').path, `/vol1/${uid}/photos`);
+      assert.equal(authRequests.length, 2);
+      assert.equal(authRequests[1].method, 'GET');
+      assert.equal(listEl.children.length, 3);
+      assert.equal(listEl.children[2].children[0].textContent, `/vol1/${uid}/photos`);
+      assert.ok(findByAttribute(listEl.children[2], 'data-fncb-auth-remove'));
+      assert.equal(input.value, '');
+      assert.equal(errorEl.textContent, '');
+      assert.equal(addBtn.textContent, '添加');
+      assert.equal(addBtn.disabled, false);
+      assert.equal(input.disabled, false);
+      assert.equal(cancelBtn.disabled, false);
+      assert.equal(saveBtn.disabled, true);
+      assert.equal(input.focused, true);
+
+      // SDK cancel / failure responses
+      const originalSdkAuthorize = sdkAuthorize;
+      sdkAuthorize = async () => ({ code: 1, msg: 'user cancel' });
+      input.value = `/vol1/${uid}/denied`;
+      addBtn.click();
+      await settle();
+      assert.equal(errorEl.textContent, '未完成系统授权。');
+      assert.equal(listEl.children.length, 3);
+      assert.equal(addBtn.disabled, false);
+      assert.equal(addBtn.textContent, '添加');
+      assert.equal(input.value, `/vol1/${uid}/denied`);
+      sdkAuthorize = async () => ({ code: 1, msg: 'backend down' });
+      input.value = `/vol1/${uid}/failed`;
+      addBtn.click();
+      await settle();
+      assert.equal(errorEl.textContent, '授权失败，请稍后重试。');
+      sdkAuthorize = async () => ({ code: 1, msg: '' });
+      input.value = `/vol1/${uid}/false`;
+      addBtn.click();
+      await settle();
+      assert.equal(errorEl.textContent, '未完成系统授权。');
+      sdkAuthorize = originalSdkAuthorize;
+
+      // Remove + cancel discards pending changes
+      let removeButton = findByAttribute(listEl.children[1], 'data-fncb-auth-remove');
+      removeButton.click();
+      assert.equal(listEl.children.length, 2);
+      assert.equal(listEl.children[1].children[0].textContent, `/vol1/${uid}/photos`);
+      assert.equal(saveBtn.disabled, false, 'save enabled after removal');
+      assert.equal(errorEl.textContent, '');
+      cancelBtn.click();
+      assert.equal(authDialog.style.display, 'none');
+      assert.equal(authDialog.getAttribute('aria-hidden'), 'true');
+      assert.equal(cancelBtn.disabled, false);
+      assert.equal(trigger.focused, true);
+
+      // Reopen restores saved list
+      await openAuth();
+      assert.equal(authRequests.length, 3);
+      assert.equal(listEl.children.length, 3);
+      assert.equal(listEl.children[0].children[0].textContent, `/data/users/${uid}/workspace`);
+      assert.equal(listEl.children[1].children[0].textContent, `/vol1/${uid}/docs`);
+      assert.equal(listEl.children[2].children[0].textContent, `/vol1/${uid}/photos`);
+      assert.equal(saveBtn.disabled, true);
+
+      // Remove + save
+      removeButton = findByAttribute(listEl.children[1], 'data-fncb-auth-remove');
+      removeButton.click();
+      assert.equal(listEl.children.length, 2);
+      assert.equal(saveBtn.disabled, false);
+      saveBtn.click();
+      assert.equal(saveBtn.disabled, true);
+      assert.equal(saveBtn.textContent, '保存中…');
+      assert.equal(cancelBtn.disabled, true);
+      assert.equal(addBtn.disabled, true);
+      assert.equal(input.disabled, true);
+      dispatch(docTarget, 'keydown', { key: 'Escape' });
+      assert.equal(authDialog.style.display, 'flex', 'Esc ignored while saving');
+      fire(authDialog, 'click', { target: authDialog });
+      assert.equal(authDialog.style.display, 'flex', 'overlay ignored while saving');
+      await settle();
+      const putRequest = authRequests.find(request => request.method === 'PUT');
+      assert.ok(putRequest, 'save sends PUT');
+      assert.deepEqual(putRequest.body, { dirs: [`/vol1/${uid}/photos`] });
+      assert.equal(putRequest.user, uid);
+      assert.equal(putRequest.cache, 'no-store');
+      if (options.authPutError) {
+        assert.equal(errorEl.textContent, options.authPutError);
+        assert.equal(authDialog.style.display, 'flex');
+        assert.equal(saveBtn.textContent, '保存授权');
+        assert.equal(saveBtn.disabled, false, 'still dirty after save failure');
+        assert.equal(cancelBtn.disabled, false);
+        assert.equal(addBtn.disabled, false);
+        assert.equal(input.disabled, false);
+        assert.equal(authDirs.some(dir => dir.path === `/vol1/${uid}/docs`), true, 'backend state unchanged');
+        cancelBtn.click();
+        assert.equal(authDialog.style.display, 'none');
+        await openAuth();
+        assert.equal(listEl.children.length, 3, 'failed save did not alter saved state');
+        assert.equal(listEl.children[1].children[0].textContent, `/vol1/${uid}/docs`);
+        cancelBtn.click();
+      } else {
+        assert.equal(authDialog.style.display, 'none');
+        assert.equal(authDialog.getAttribute('aria-hidden'), 'true');
+        assert.equal(authDirs.some(dir => dir.path === `/vol1/${uid}/docs`), false);
+        assert.equal(authDirs.some(dir => dir.path === `/vol1/${uid}/photos`), true);
+        const toast = findByAttributeValue(body, 'role', 'status');
+        assert.ok(toast, 'toast element exists');
+        assert.equal(toast.textContent, '文件授权已保存');
+        assert.equal(toast.style.display, 'block');
+        await openAuth();
+        assert.equal(listEl.children.length, 2);
+        assert.equal(listEl.children[0].children[0].textContent, `/data/users/${uid}/workspace`);
+        assert.equal(listEl.children[1].children[0].textContent, `/vol1/${uid}/photos`);
+        assert.equal(saveBtn.disabled, true);
+        dispatch(docTarget, 'keydown', { key: 'Escape' });
+        assert.equal(authDialog.style.display, 'none');
+        assert.equal(trigger.focused, true);
+      }
+    }
+  }
+  // A business 403 (no gateway marker) must surface as a normal error, not a full teardown.
+  {
+    const business = await context.fetch(prefix + '/api/v1/fs/list');
+    assert.equal(business.status, 403);
+    assert.equal((await business.json()).error, 'Forbidden: directory not authorized');
+    assert.equal(notice, undefined, 'business 403 must not replace the page');
+    assert.equal(context.cleanedURL, undefined, 'business 403 must not clear the URL');
+    // The page is still alive: a subsequent successful request works normally.
+    assert.equal(await (await context.fetch(prefix + '/api/v1/jobs')).text(), 'ok');
   }
   trusted = uid === '1000' ? '1001' : '1000';
   target.dispatchEvent(new Event('focus')); await tick();
@@ -502,11 +1115,17 @@ else (async () => {
   assert.equal(stores[0].getItem('unrelated'), 'preserved');
   await browser('1001', stores);
   await browser('1002', stores, { mobile: true });
-  await browser('1003', [new Storage(), new Storage()], { closeFlow: true });
-  await browser('1004', [new Storage(), new Storage()], { closeFlow: true, hostBridge: true });
+  await browser('1003', [new Storage(), new Storage()], { menuFlow: true });
+  await browser('1004', [new Storage(), new Storage()], { menuFlow: true, hostBridge: true });
+  await browser('1005', [new Storage(), new Storage()], { menuFlow: true, exitFail: true });
+  await browser('1006', [new Storage(), new Storage()], { authFlow: 'main' });
+  await browser('1007', [new Storage(), new Storage()], { authFlow: 'main', authPutError: '移除授权失败，请稍后重试。' });
+  await browser('1008', [new Storage(), new Storage()], { authFlow: 'unsupported', authUnsupported: true });
+  await browser('1009', [new Storage(), new Storage()], { authFlow: 'standalone', standaloneAuth: true });
+  await browser('1010', [new Storage(), new Storage()], { authFlow: 'standaloneCancel', standaloneAuth: true });
   assert.equal(stores[0].getItem('fncb:preference:1000:codebuddy-locale'), 'en');
   buildPatch();
   const audit = process.argv.indexOf('--audit');
   if (audit !== -1) auditUpstream(process.argv[audit + 1]);
-  console.log('PASS browser: identity-before-import gate, two-UID preference separation, memory-only secrets/sessions/paths, fetch/XHR/WS expected UID, focus switch closes SSE/WS, SW/cache cleanup and IndexedDB build guard');
+  console.log('PASS browser: identity-before-import gate, two-UID preference separation, memory-only secrets/sessions/paths, fetch/XHR/WS expected UID, focus switch closes SSE/WS, SW/cache cleanup, injected menu/auth/exit UI, and IndexedDB build guard');
 })().catch(error => { console.error(error); process.exitCode = 1; });

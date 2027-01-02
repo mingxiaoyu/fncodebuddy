@@ -12,6 +12,50 @@ const cfg = {
   allowedOrigins: new Set((process.env.CB_ALLOWED_ORIGINS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)),
 };
 const bootstrap = fs.readFileSync(path.join(__dirname, 'user-bootstrap.js'));
+const trimSdk = fs.readFileSync(path.join(__dirname, 'trim-web-app.js'));
+const AUTH_BODY_LIMIT = 1024 * 1024;
+const authCallbackHtml = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件授权</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:#f5f5f5;color:#111;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;text-align:center}
+  #state{font-size:14px;line-height:1.6;max-width:320px}
+</style>
+</head>
+<body>
+<div id="state" role="status">正在处理授权结果…</div>
+<script type="module">
+import { TrimApp } from './trim-web-app.js';
+const result = new TrimApp({ appName: 'codebuddy' }).parseAppAuthCallback(location.search);
+const payload = {
+  type: 'fncb-auth-callback',
+  status: typeof result.status === 'string' ? result.status : '',
+  error: typeof result.error === 'string' ? result.error : '',
+  method: typeof result.method === 'string' ? result.method : '',
+  appName: typeof result.appName === 'string' ? result.appName : '',
+  state: typeof result.state === 'string' ? result.state : '',
+  path: Array.isArray(result.path) ? result.path.filter((value) => typeof value === 'string') : [],
+};
+try { if (window.opener) window.opener.postMessage(payload, location.origin); } catch {}
+try {
+  if (typeof BroadcastChannel === 'function') {
+    const channel = new BroadcastChannel('fncb-auth');
+    channel.postMessage(payload);
+    channel.close();
+  }
+} catch {}
+document.getElementById('state').textContent = result.status === 'success'
+  ? '授权完成，正在返回 WorkBuddy…'
+  : (result.status === 'cancel' ? '已取消授权，可以关闭此窗口。' : '授权未完成，可以关闭此窗口并重试。');
+if (window.opener) setTimeout(() => { try { window.close(); } catch {} }, 600);
+</script>
+</body>
+</html>
+`;
 const pending = new Map();
 const sockets = new Set();
 // Single-use WebSocket tokens minted by the token endpoint. The fnOS gateway (and
@@ -28,17 +72,40 @@ let listener;
 let stopping = false;
 
 function unavailable() { return { ok: false, status: 503, error: 'CodeBuddy temporarily unavailable' }; }
-function ipc(op, uid) {
+function ipc(op, uid, extra) {
   return new Promise(resolve => {
     if (stopping || !process.connected || !process.send) return resolve(unavailable());
     const id = `proxy-${++sequence}`;
     const timer = setTimeout(() => { pending.delete(id); resolve(unavailable()); }, 120000);
     pending.set(id, { resolve, timer });
-    process.send({ id, op, ...(uid ? { uid } : {}) }, error => {
+    process.send({ id, op, ...(uid ? { uid } : {}), ...(extra || {}) }, error => {
       if (error && pending.has(id)) {
         clearTimeout(timer); pending.delete(id); resolve(unavailable());
       }
     });
+  });
+}
+function readJsonBody(req, limit = AUTH_BODY_LIMIT) {
+  return new Promise((resolve, reject) => {
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json') return reject({ status: 400, error: '请求格式无效。' });
+    let raw = '';
+    let tooLarge = false;
+    req.setEncoding('utf8');
+    req.on('data', chunk => {
+      if (tooLarge) return;
+      raw += chunk;
+      if (Buffer.byteLength(raw) > limit) { tooLarge = true; raw = ''; }
+    });
+    req.on('end', () => {
+      if (tooLarge) return reject({ status: 400, error: '请求内容过大。' });
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid body');
+        resolve(parsed);
+      } catch { reject({ status: 400, error: '请求格式无效。' }); }
+    });
+    req.on('error', () => reject({ status: 400, error: '请求读取失败。' }));
   });
 }
 process.on('message', (message, socket) => {
@@ -136,7 +203,7 @@ function upstreamHeaders(req, upgrade, instance) {
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
     const k = key.toLowerCase();
-    if (k.startsWith('x-trim-') || k === 'authorization' || k === 'cookie' || k === 'x-codebuddy-user') continue;
+    if (k.startsWith('x-trim-') || k === 'authorization' || k === 'cookie' || k === 'x-codebuddy-user' || k === GATEWAY_ERROR_HEADER) continue;
     if (!upgrade && HOP.has(k)) continue;
     headers[key] = value;
   }
@@ -160,13 +227,18 @@ function stripFrameBlockers(headers) {
   out['cache-control'] = 'no-store';
   return out;
 }
+// Responses the gateway itself rejects are tagged with a non-forgeable marker header so
+// the frontend can distinguish "identity/session rejected by the gateway" (stop the page)
+// from "business 403 returned by the upstream CodeBuddy instance" (show a normal error).
+// Upstream responses are passed through untouched and therefore never carry this marker.
+const GATEWAY_ERROR_HEADER = 'x-fncb-gateway-error';
 function deny(res, code, message) {
   if (res.headersSent) return res.destroy();
-  res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', [GATEWAY_ERROR_HEADER]: '1' });
   res.end(message);
 }
 function json(res, status, value) {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', [GATEWAY_ERROR_HEADER]: '1' });
   res.end(JSON.stringify(value));
 }
 const server = http.createServer((req, res) => {
@@ -186,6 +258,35 @@ async function handle(req, res) {
   if (!expectedMatches(req, uid)) return deny(res, 409, 'User changed; refresh this page');
   if (pathname === `${cfg.prefix}/__fnos/ws-token`) {
     return json(res, 200, { token: issueWsToken(uid) });
+  }
+  if (pathname === `${cfg.prefix}/__fnos/trim-web-app.js`) {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(trimSdk);
+  }
+  if (pathname === `${cfg.prefix}/__fnos/auth-callback.html`) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(authCallbackHtml);
+  }
+  if (pathname === `${cfg.prefix}/__fnos/authorizations`) {
+    if (req.method !== 'GET' && req.method !== 'PUT') return deny(res, 405, 'Method not allowed');
+    if (rawValues(req, 'x-codebuddy-user').length !== 1) return deny(res, 409, 'Refresh this page to confirm identity');
+    let result;
+    if (req.method === 'GET') {
+      result = await ipc('authorizations', uid);
+    } else {
+      let body;
+      try { body = await readJsonBody(req); }
+      catch (error) { return json(res, error.status || 400, { error: error.error || '请求格式无效。' }); }
+      result = await ipc('put-authorizations', uid, { dirs: body.dirs });
+    }
+    if (!result.ok) {
+      const status = Number.isInteger(result.status) && result.status >= 400 && result.status <= 599 ? result.status : 503;
+      const error = typeof result.error === 'string' && result.error ? result.error
+        : (status === 503 ? '暂不支持文件授权' : '文件授权操作失败。');
+      return json(res, status, { error });
+    }
+    if (!Array.isArray(result.dirs)) return json(res, 503, { error: '暂不支持文件授权' });
+    return json(res, 200, { dirs: result.dirs });
   }
   if (pathname === `${cfg.prefix}/__fnos/stop-user`) {
     if (req.method !== 'POST') return deny(res, 405, 'Method not allowed');

@@ -34,6 +34,7 @@ start() {
         CB_PERM="$CB_PERM" CB_RETENTION_DAYS="$CB_RETENTION_DAYS" CB_NPM_REGISTRY="$CB_NPM_REGISTRY" CB_NPMRC="$NPMRC" \
         CB_PROXY_BOOTSTRAP="$CB_PROXY_BOOTSTRAP" \
         CB_ALLOWED_ORIGINS="${CB_ALLOWED_ORIGINS:-}" \
+        TRIM_API_TOKEN="${TRIM_API_TOKEN:-}" \
         "$NODE_BIN" "$SUPERVISOR_JS" >> "$LOG" 2>&1 < /dev/null &
     local pid=$! i
     printf '%s\n' "$pid" > "$PID_FILE" || return 1

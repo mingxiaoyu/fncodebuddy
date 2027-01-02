@@ -21,6 +21,79 @@ const PACKAGE_GID = parseGid(process.env.CB_PACKAGE_GROUP_GID || '');
 // Primary gid from /etc/passwd for the package account. fnOS launches apps with
 // the dedicated package group gid (PACKAGE_GID), which differs from this primary gid.
 let ACCOUNT_GID = 0;
+const TRIM_API_SOCKET = '/var/run/trim_open_gateway_apiscope.socket';
+const AUTH_PATH_MAX = 4096;
+const AUTH_DIRS_MAX = 256;
+
+function normalizeAuthPath(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > AUTH_PATH_MAX || !trimmed.startsWith('/') || /[\0\r\n]/.test(trimmed)) return null;
+  const parts = trimmed.split('/').filter(Boolean);
+  if (!parts.length || parts.some((part) => part === '.' || part === '..')) return null;
+  return `/${parts.join('/')}`;
+}
+
+function trimApiRequest(cfg, body) {
+  return new Promise((resolve, reject) => {
+    const token = process.env.TRIM_API_TOKEN;
+    const reqName = body && typeof body.req === 'string' ? body.req : 'unknown';
+    if (typeof token !== 'string' || !token || /[\r\n]/.test(token)) {
+      console.error(`trim api ${reqName}: TRIM_API_TOKEN missing or invalid`);
+      return reject(Object.assign(new Error('暂不支持文件授权'), { status: 503, expose: true }));
+    }
+    const payload = JSON.stringify(body);
+    const req = http.request({
+      socketPath: cfg.trimSocket || TRIM_API_SOCKET,
+      path: '/api/v1/trimapp',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+        Authorization: `Bearer ${token}`,
+      },
+      timeout: 10000,
+    }, (res) => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        raw += chunk;
+        if (raw.length > 1048576) req.destroy(new Error('oversized trim response'));
+      });
+      res.on('end', () => {
+        let parsed;
+        const snippet = raw.replace(/\s+/g, ' ').slice(0, 300);
+        try { parsed = JSON.parse(raw); } catch {
+          console.error(`trim api ${reqName}: invalid JSON response status=${res.statusCode} body=${JSON.stringify(snippet)}`);
+          return reject(Object.assign(new Error('暂不支持文件授权'), { status: 502, expose: true }));
+        }
+        if (res.statusCode !== 200 || !parsed || parsed.code !== 0) {
+          const code = parsed && typeof parsed.code === 'number' ? parsed.code : 'n/a';
+          const msg = parsed && typeof parsed.msg === 'string' ? parsed.msg.slice(0, 200) : '';
+          console.error(`trim api ${reqName}: rejected status=${res.statusCode} code=${code} msg=${JSON.stringify(msg)} body=${JSON.stringify(snippet)}`);
+          return reject(Object.assign(new Error('暂不支持文件授权'), { status: 502, expose: true }));
+        }
+        if (parsed.data === undefined || parsed.data === null) {
+          console.error(`trim api ${reqName}: success response without data`);
+        }
+        resolve(parsed.data || {});
+      });
+    });
+    req.on('timeout', () => {
+      console.error(`trim api ${reqName}: timeout socket=${cfg.trimSocket || TRIM_API_SOCKET}`);
+      req.destroy(Object.assign(new Error('暂不支持文件授权'), { status: 504, expose: true }));
+    });
+    req.on('error', (error) => {
+      console.error(`trim api ${reqName}: request error socket=${cfg.trimSocket || TRIM_API_SOCKET} code=${error && error.code || ''} message=${error && error.message || ''}`);
+      reject(Object.assign(new Error('暂不支持文件授权'), { status: 502, expose: true }));
+    });
+    req.end(payload);
+  });
+}
+
+function authInputError(message) {
+  return Object.assign(new Error(message), { status: 400, expose: true });
+}
 
 function validUid(uid) {
   return typeof uid === 'string' && /^[1-9][0-9]{0,9}$/.test(uid)
@@ -330,6 +403,92 @@ class Supervisor {
     instance.pgid = null;
   }
 
+  async authorizedPaths(uid) {
+    const data = await trimApiRequest(this.cfg, {
+      reqId: `auth-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      req: 'trim.file.getUserAccessibleFolders',
+      appName: 'codebuddy',
+      data: { uid: Number(uid) },
+    });
+    if (!data || !Array.isArray(data.paths)) {
+      const keys = data && typeof data === 'object' ? Object.keys(data).join(',') : typeof data;
+      console.error(`authorizedPaths: response missing paths array keys=${keys}`);
+      throw Object.assign(new Error('暂不支持文件授权'), { status: 502, expose: true });
+    }
+    const paths = [];
+    for (const value of data.paths) {
+      if (typeof value !== 'string') continue;
+      const normalized = normalizeAuthPath(value);
+      if (!normalized) continue;
+      paths.push({ path: value, normalized });
+    }
+    return paths;
+  }
+
+  workspacePath(uid) {
+    return path.posix.join(this.cfg.users, uid, 'workspace');
+  }
+
+  authDirs(uid, paths) {
+    const workspace = this.workspacePath(uid);
+    const seen = new Set();
+    const defaultKey = normalizeAuthPath(workspace);
+    const dirs = [{ path: workspace, removable: false }];
+    if (defaultKey) seen.add(defaultKey);
+    for (const item of paths) {
+      if (seen.has(item.normalized)) continue;
+      seen.add(item.normalized);
+      dirs.push({ path: item.path, removable: true });
+    }
+    return dirs;
+  }
+
+  async getAuthorizations(uid) {
+    if (!this.cfg.users) throw Object.assign(new Error('暂不支持文件授权'), { status: 503, expose: true });
+    const paths = await this.authorizedPaths(uid);
+    return { dirs: this.authDirs(uid, paths) };
+  }
+
+  async putAuthorizations(uid, dirs) {
+    if (!this.cfg.users) throw Object.assign(new Error('暂不支持文件授权'), { status: 503, expose: true });
+    if (!Array.isArray(dirs) || dirs.length > AUTH_DIRS_MAX) throw authInputError('目录列表无效。');
+    const desired = new Set();
+    for (const value of dirs) {
+      const normalized = normalizeAuthPath(value);
+      if (!normalized) throw authInputError('目录路径无效。');
+      if (desired.has(normalized)) throw authInputError('授权列表包含重复目录。');
+      desired.add(normalized);
+    }
+    const workspaceKey = normalizeAuthPath(this.workspacePath(uid));
+    if (workspaceKey && desired.has(workspaceKey)) throw authInputError('默认目录不可移除。');
+    const current = await this.authorizedPaths(uid);
+    const currentMap = new Map();
+    for (const item of current) if (!currentMap.has(item.normalized)) currentMap.set(item.normalized, item);
+    for (const normalized of desired) {
+      if (!currentMap.has(normalized)) throw authInputError('目录尚未授权，请先在系统授权弹窗中确认。');
+    }
+    const remaining = [];
+    for (const item of currentMap.values()) {
+      if (item.normalized === workspaceKey || desired.has(item.normalized)) {
+        remaining.push(item);
+        continue;
+      }
+      const removed = await trimApiRequest(this.cfg, {
+        reqId: `auth-del-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        req: 'trim.file.delUserAccessibleFolder',
+        appName: 'codebuddy',
+        data: { uid: Number(uid), path: item.path },
+      }).catch((error) => {
+        if (error && error.status === 503) throw error;
+        throw Object.assign(new Error('移除授权失败，请稍后重试。'), { status: 502, expose: true });
+      });
+      if (removed && removed.suc === false) {
+        throw Object.assign(new Error('移除授权失败，请稍后重试。'), { status: 502, expose: true });
+      }
+    }
+    return { dirs: this.authDirs(uid, remaining) };
+  }
+
   async jobs() {
     let count = 0;
     for (const instance of this.instances.values()) {
@@ -359,7 +518,7 @@ class Supervisor {
     protectedPath(process.execPath);
     protectedPath(this.cfg.bin);
     protectedPath(this.cfg.npmrc);
-    for (const file of ['supervisor.js', 'proxy-bootstrap.js', 'proxy.js', 'user-launch.js']) protectedPath(path.join(__dirname, file));
+    for (const file of ['supervisor.js', 'proxy-bootstrap.js', 'proxy.js', 'user-launch.js', 'user-bootstrap.js', 'trim-web-app.js']) protectedPath(path.join(__dirname, file));
     if (this.cfg.nodeBinDir) protectedPath(this.cfg.nodeBinDir);
     directory(this.cfg.users, 0o711);
     this.control = net.createServer((socket) => {
@@ -402,6 +561,10 @@ class Supervisor {
         else if (request.op === 'stop-user' && validUid(request.uid)) {
           await this.stopUser(request.uid);
           response = { stopped: true };
+        } else if (request.op === 'authorizations' && validUid(request.uid)) {
+          response = await this.getAuthorizations(request.uid);
+        } else if (request.op === 'put-authorizations' && validUid(request.uid)) {
+          response = await this.putAuthorizations(request.uid, request.dirs);
         } else if (['ensure', 'connect'].includes(request.op) && validUid(request.uid)) {
           response = await this.ensure(request.uid);
           if (request.op === 'connect') {
@@ -416,7 +579,8 @@ class Supervisor {
         } else if (connection) connection.destroy();
       } catch (e) {
         if (connection) connection.destroy();
-        if (this.proxy.connected) this.proxy.send({ id: request.id, ok: false, status: e.status || 503, error: e.status === 403 ? e.message : 'user instance unavailable' });
+        console.error(`gateway op=${request.op} uid=${request.uid || ''} failed status=${e.status || 503} expose=${!!e.expose} message=${JSON.stringify(e.message || '')}`);
+        if (this.proxy.connected) this.proxy.send({ id: request.id, ok: false, status: e.status || 503, error: e.expose ? e.message : (e.status === 403 ? e.message : 'user instance unavailable') });
       }
     });
     this.proxy.once('exit', () => { if (!this.stopping) void this.shutdown(1); });
@@ -449,6 +613,7 @@ async function main() {
     retention: Number(process.env.CB_RETENTION_DAYS || 90), registry: process.env.CB_NPM_REGISTRY || 'https://mirrors.cloud.tencent.com/npm/',
     allowedOrigins: process.env.CB_ALLOWED_ORIGINS || '',
     sandbox: process.env.CB_SANDBOX === '1', grace: Number(process.env.CB_STOP_GRACE_MS || 20000),
+    trimSocket: process.env.CB_TRIM_API_SOCKET || TRIM_API_SOCKET,
   };
   if (!cfg.socket || !cfg.controlSocket || !cfg.bin || !cfg.npmrc || !path.isAbsolute(cfg.npmrc) || path.basename(cfg.npmrc) !== 'npmrc'
     || !cfg.nodeBinDir || !path.isAbsolute(cfg.nodeBinDir)
@@ -460,6 +625,8 @@ async function main() {
   cfg.npmrc = protectedPath(cfg.npmrc);
   if (!['auto', 'acceptEdits', 'default', 'bypassPermissions'].includes(cfg.perm)) throw new Error('invalid permission mode');
   const supervisor = new Supervisor(cfg);
+  const token = process.env.TRIM_API_TOKEN;
+  console.error(`supervisor: starting token=${typeof token === 'string' && token ? `present(len=${token.length})` : 'missing'} trimSocket=${cfg.trimSocket}`);
   try { await supervisor.run(); } catch (error) {
     console.error(`supervisor: ${error.message}`);
     await supervisor.shutdown(1);
@@ -467,4 +634,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((error) => { console.error(`supervisor: ${error.message}`); process.exit(1); });
-module.exports = { validUid, parseGid, parseAccount, trustedStat, protectedPath, prepareUser, instanceEnv, peerInode, Supervisor };
+module.exports = { validUid, parseGid, parseAccount, trustedStat, protectedPath, normalizeAuthPath, prepareUser, instanceEnv, peerInode, Supervisor };
